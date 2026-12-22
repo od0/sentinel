@@ -66,6 +66,10 @@ export interface ParsedEmail {
   labelIds: string[];
   headers: {
     listUnsubscribe?: string;
+    listId?: string;
+    originalSender?: string;
+    originalFrom?: string;
+    googleGroupId?: string;
     precedence?: string;
     autoSubmitted?: string;
     authenticationResults?: string;

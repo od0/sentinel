@@ -107,6 +107,47 @@ function getHeader(headers: gmail_v1.Schema$MessagePartHeader[] | undefined, nam
   return headers.find((h) => (h.name ?? "").toLowerCase() === lower)?.value ?? undefined;
 }
 
+function resolveEffectiveSender(opts: {
+  fromRaw: string;
+  fromName: string;
+  fromEmail: string;
+  fromDomain: string;
+  replyToEmail?: string;
+  headers: ParsedEmail["headers"];
+}): { fromEmail: string; fromDomain: string } {
+  const originalSender = opts.headers.originalSender
+    ? parseAddress(opts.headers.originalSender)
+    : null;
+  const originalFrom = opts.headers.originalFrom
+    ? parseAddress(opts.headers.originalFrom)
+    : null;
+  const isViaMunged = /\bvia\s+\S/i.test(opts.fromName);
+  const isGroupRelay = Boolean(
+    opts.headers.listId || opts.headers.googleGroupId || isViaMunged,
+  );
+
+  // Google Groups & mailing lists perform DMARC From-rewriting (e.g.
+  // "'External Sender' via Contact" <contact@yourorg.com>) while preserving the
+  // true sender in X-Original-Sender / X-Original-From / Reply-To.
+  if (isGroupRelay) {
+    if (originalSender?.email && originalSender.domain) {
+      return { fromEmail: originalSender.email, fromDomain: originalSender.domain };
+    }
+    if (originalFrom?.email && originalFrom.domain) {
+      return { fromEmail: originalFrom.email, fromDomain: originalFrom.domain };
+    }
+    if (isViaMunged && opts.replyToEmail && opts.replyToEmail.includes("@")) {
+      const replyEmail = opts.replyToEmail.toLowerCase();
+      const replyDomain = replyEmail.split("@")[1] ?? "";
+      if (replyDomain && replyEmail !== opts.fromEmail) {
+        return { fromEmail: replyEmail, fromDomain: replyDomain };
+      }
+    }
+  }
+
+  return { fromEmail: opts.fromEmail, fromDomain: opts.fromDomain };
+}
+
 export function parseGmailMessage(
   message: gmail_v1.Schema$Message,
   threadContext?: { userParticipatedInThread: boolean; threadMessageCount: number },
@@ -116,6 +157,30 @@ export function parseGmailMessage(
   const from = parseAddress(fromRaw);
   const replyToRaw = getHeader(headers, "Reply-To");
   const replyToEmail = replyToRaw ? parseAddress(replyToRaw).email || undefined : undefined;
+
+  const parsedHeaders: ParsedEmail["headers"] = {
+    listUnsubscribe: getHeader(headers, "List-Unsubscribe"),
+    listId: getHeader(headers, "List-ID"),
+    originalSender: getHeader(headers, "X-Original-Sender"),
+    originalFrom: getHeader(headers, "X-Original-From"),
+    googleGroupId: getHeader(headers, "X-Google-Group-Id"),
+    precedence: getHeader(headers, "Precedence"),
+    autoSubmitted: getHeader(headers, "Auto-Submitted"),
+    authenticationResults: getHeader(headers, "Authentication-Results"),
+    returnPath: getHeader(headers, "Return-Path"),
+    inReplyTo: getHeader(headers, "In-Reply-To"),
+    references: getHeader(headers, "References"),
+    mailer: getHeader(headers, "X-Mailer") ?? getHeader(headers, "User-Agent"),
+  };
+
+  const effective = resolveEffectiveSender({
+    fromRaw,
+    fromName: from.name,
+    fromEmail: from.email,
+    fromDomain: from.domain,
+    replyToEmail,
+    headers: parsedHeaders,
+  });
 
   const acc: ExtractedParts = {
     plainParts: [],
@@ -144,8 +209,8 @@ export function parseGmailMessage(
     internalDateMs: message.internalDate ? Number(message.internalDate) : Date.now(),
     fromRaw,
     fromName: from.name,
-    fromEmail: from.email,
-    fromDomain: from.domain,
+    fromEmail: effective.fromEmail,
+    fromDomain: effective.fromDomain,
     replyToEmail,
     to: parseAddressList(getHeader(headers, "To")),
     cc: parseAddressList(getHeader(headers, "Cc")),
@@ -153,16 +218,7 @@ export function parseGmailMessage(
     snippet: message.snippet ?? "",
     bodyText,
     labelIds: message.labelIds ?? [],
-    headers: {
-      listUnsubscribe: getHeader(headers, "List-Unsubscribe"),
-      precedence: getHeader(headers, "Precedence"),
-      autoSubmitted: getHeader(headers, "Auto-Submitted"),
-      authenticationResults: getHeader(headers, "Authentication-Results"),
-      returnPath: getHeader(headers, "Return-Path"),
-      inReplyTo: getHeader(headers, "In-Reply-To"),
-      references: getHeader(headers, "References"),
-      mailer: getHeader(headers, "X-Mailer") ?? getHeader(headers, "User-Agent"),
-    },
+    headers: parsedHeaders,
     hasCalendarInvite: acc.hasCalendarInvite,
     userParticipatedInThread: threadContext?.userParticipatedInThread ?? false,
     threadMessageCount: threadContext?.threadMessageCount ?? 1,
@@ -174,9 +230,19 @@ export function parseGmailMessage(
  */
 export function normalizeEvalEmail(id: string, input: EvalEmailInput): ParsedEmail {
   const parsedFrom = parseAddress(input.fromRaw);
-  const fromEmail = (input.fromEmail ?? parsedFrom.email).toLowerCase();
-  const fromDomain = (input.fromDomain ?? parsedFrom.domain ?? fromEmail.split("@")[1] ?? "").toLowerCase();
+  const rawEmail = (input.fromEmail ?? parsedFrom.email).toLowerCase();
+  const rawDomain = (input.fromDomain ?? parsedFrom.domain ?? rawEmail.split("@")[1] ?? "").toLowerCase();
   const fromName = input.fromName ?? parsedFrom.name;
+  const replyToEmail = input.replyToEmail?.toLowerCase();
+  const parsedHeaders = input.headers ?? {};
+  const effective = resolveEffectiveSender({
+    fromRaw: input.fromRaw,
+    fromName,
+    fromEmail: rawEmail,
+    fromDomain: rawDomain,
+    replyToEmail,
+    headers: parsedHeaders,
+  });
 
   return {
     id,
@@ -184,16 +250,16 @@ export function normalizeEvalEmail(id: string, input: EvalEmailInput): ParsedEma
     internalDateMs: Date.now(),
     fromRaw: input.fromRaw,
     fromName,
-    fromEmail,
-    fromDomain,
-    replyToEmail: input.replyToEmail?.toLowerCase(),
+    fromEmail: effective.fromEmail,
+    fromDomain: effective.fromDomain,
+    replyToEmail,
     to: input.to ?? [],
     cc: input.cc ?? [],
     subject: input.subject,
     snippet: input.bodyText.slice(0, 160),
     bodyText: sanitizeBodyText(input.bodyText),
     labelIds: [],
-    headers: input.headers ?? {},
+    headers: parsedHeaders,
     hasCalendarInvite: input.hasCalendarInvite ?? false,
     userParticipatedInThread: input.userParticipatedInThread ?? false,
     threadMessageCount: input.threadMessageCount ?? 1,

@@ -17,6 +17,44 @@ function matchesDomain(emailDomain: string, ruleDomains: string[]): string | und
 }
 
 /**
+ * Detects Google Groups / mailing-list DMARC From-header rewriting (e.g.
+ * "'External Spammer' via Contact" <contact@yourorg.com>) so external mail
+ * relayed through a company group alias never gets a free VIP pass via org_domain.
+ */
+function isUntrustedGroupRelay(email: ParsedEmail, orgDomains: string[]): boolean {
+  const hasViaName = /\bvia\s+\S/i.test(email.fromName);
+  const hasListMarkers = Boolean(
+    email.headers.listId ||
+      email.headers.googleGroupId ||
+      email.headers.precedence?.toLowerCase() === "list",
+  );
+  if (!hasViaName && !hasListMarkers) return false;
+
+  // If Google Groups explicitly verified an internal org X-Original-Sender, trust it
+  const origRaw = email.headers.originalSender ?? email.headers.originalFrom;
+  if (origRaw) {
+    const origDomain = (origRaw.match(/@([^<>\s]+)/)?.[1] ?? "").toLowerCase();
+    if (origDomain && matchesDomain(origDomain, orgDomains)) {
+      return false;
+    }
+    return true;
+  }
+
+  // If Reply-To points to an external non-org domain, it's definitely an external sender
+  if (email.replyToEmail) {
+    const replyDomain = (email.replyToEmail.split("@")[1] ?? "").toLowerCase();
+    if (replyDomain && !matchesDomain(replyDomain, orgDomains)) {
+      return true;
+    }
+  }
+
+  // DMARC-munged "'Name' via Group" without verified internal X-Original-Sender -> send to LLM
+  if (hasViaName) return true;
+
+  return false;
+}
+
+/**
  * Evaluates fast, deterministic rules before spending tokens on an LLM call.
  */
 export function evaluateDeterministicRules(
@@ -84,7 +122,7 @@ export function evaluateDeterministicRules(
     };
   }
 
-  if (rules.allow_organization_domains) {
+  if (rules.allow_organization_domains && !isUntrustedGroupRelay(email, compiled.orgDomains)) {
     const matchedOrg = matchesDomain(domain, compiled.orgDomains);
     if (matchedOrg) {
       return {

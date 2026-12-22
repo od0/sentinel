@@ -350,9 +350,10 @@ export class MailProcessor {
       labels.FEEDBACK_SECONDARY,
       labels.FEEDBACK_FILTERED,
     ];
-    const allManagedNonInbox = [...bucketLabelMap.values()].filter(
-      (id) => id && id !== labels.IMPORTANT,
-    );
+    const allManagedNonInbox = criteria.buckets
+      .filter((b) => b.gmailLabel.toUpperCase() !== "INBOX")
+      .map((b) => bucketLabelMap.get(b.gmailLabel))
+      .filter((id): id is string => Boolean(id && id !== labels.IMPORTANT));
 
     const shouldMarkRead = bucket.keepInInbox
       ? false
@@ -676,9 +677,10 @@ export class MailProcessor {
       labels.FEEDBACK_SECONDARY,
       labels.FEEDBACK_FILTERED,
     ];
-    const allManagedNonInbox = [...bucketLabelMap.values()].filter(
-      (id) => id && id !== labels.IMPORTANT,
-    );
+    const allManagedNonInbox = criteria.buckets
+      .filter((b) => b.gmailLabel.toUpperCase() !== "INBOX")
+      .map((b) => bucketLabelMap.get(b.gmailLabel))
+      .filter((id): id is string => Boolean(id && id !== labels.IMPORTANT));
 
     if (bucket.keepInInbox) {
       const addLabelIds = ["INBOX", labels.IMPORTANT, "UNREAD"];

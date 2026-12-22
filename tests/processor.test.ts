@@ -40,6 +40,9 @@ class FakeGmailGateway implements GmailGateway {
     const map = new Map<string, string>([
       ["_triage/filtered", LABELS.FILTERED],
       ["_triage/important", LABELS.IMPORTANT],
+      ["CHAT", "CHAT"],
+      ["STARRED", "STARRED"],
+      ["SENT", "SENT"],
     ]);
     for (const b of buckets) {
       if (b.gmailLabel !== "INBOX" && !map.has(b.gmailLabel)) {
@@ -502,6 +505,9 @@ describe("MailProcessor", () => {
     expect(gmail.messages.get("m-rel")?.labelIds).toContain("UNREAD");
     expect(gmail.messages.get("m-rel")?.labelIds).not.toContain("INBOX");
     expect(gmail.messages.get("m-rel")?.labelIds).not.toContain(LABELS.IMPORTANT);
+    expect(gmail.modifyCalls.at(-1)?.removeLabelIds).not.toContain("CHAT");
+    expect(gmail.modifyCalls.at(-1)?.removeLabelIds).not.toContain("STARRED");
+    expect(gmail.modifyCalls.at(-1)?.removeLabelIds).not.toContain("SENT");
     expect((await store.getDecision("m-rel"))?.bucketId).toBe("secondary");
 
     // Move Secondary -> Spam (removes Sentinel/Secondary & UNREAD, adds _triage/filtered)

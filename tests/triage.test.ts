@@ -156,6 +156,57 @@ llm_policy:
     });
     expect(evaluateDeterministicRules(sev1, criteria)?.source).toBe("rule:important_subject");
   });
+
+  it("does not allow Google Groups DMARC From-rewriting to bypass LLM via org_domain", () => {
+    // External spammer emailing contact@acme.com -> Google Groups rewrites From to contact@acme.com
+    const groupSpamWithOrig = parseGmailMessage({
+      id: "grp-1",
+      threadId: "t-grp-1",
+      snippet: "Business loan offer",
+      payload: {
+        mimeType: "text/plain",
+        headers: [
+          { name: "From", value: "'Rudolph Iverson' via Contact <contact@acme.com>" },
+          { name: "Reply-To", value: "rudolph.iverson@edgehqsummit.co" },
+          { name: "X-Original-Sender", value: "rudolph.iverson@edgehqsummit.co" },
+          { name: "List-ID", value: "<contact.acme.com>" },
+          { name: "Subject", value: "Acme - lender interest" },
+        ],
+        body: { data: Buffer.from("Want a business loan? 10 min chat?").toString("base64url") },
+      },
+    });
+    expect(groupSpamWithOrig.fromEmail).toBe("rudolph.iverson@edgehqsummit.co");
+    expect(groupSpamWithOrig.fromDomain).toBe("edgehqsummit.co");
+    expect(evaluateDeterministicRules(groupSpamWithOrig, criteria)).toBeNull();
+
+    // Defense-in-depth: even if X-Original-Sender and Reply-To are stripped, "'Name' via Group" must NOT hit org_domain
+    const groupSpamMinimal = normalizeEvalEmail("grp-2", {
+      fromRaw: "'Rudolph Iverson' via Contact <contact@acme.com>",
+      subject: "Acme - lender interest",
+      bodyText: "Business loan offer",
+      headers: { listId: "<contact.acme.com>" },
+    });
+    expect(evaluateDeterministicRules(groupSpamMinimal, criteria)).toBeNull();
+
+    // Legitimate teammate posting to an internal Google Group (verified org X-Original-Sender) STILL matches org_domain
+    const teammateViaGroup = parseGmailMessage({
+      id: "grp-3",
+      threadId: "t-grp-3",
+      snippet: "Quarterly roadmap",
+      payload: {
+        mimeType: "text/plain",
+        headers: [
+          { name: "From", value: "'Alex' via Team <team@acme.com>" },
+          { name: "X-Original-Sender", value: "alex@acme.com" },
+          { name: "List-ID", value: "<team.acme.com>" },
+          { name: "Subject", value: "Roadmap notes" },
+        ],
+        body: { data: Buffer.from("Sharing our Q1 roadmap.").toString("base64url") },
+      },
+    });
+    expect(teammateViaGroup.fromEmail).toBe("alex@acme.com");
+    expect(evaluateDeterministicRules(teammateViaGroup, criteria)?.source).toBe("rule:org_domain");
+  });
 });
 
 describe("TriageEngine fail-open & prompt security", () => {
