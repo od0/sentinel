@@ -103,7 +103,8 @@ This runs typecheck + tests, deploys Cloud Run, locks down `/webhook/gmail` and 
 
 ### 4. Connect Your Clax Dashboard
 
-1. **Fork the Sentinel dashboard on `clax.dev`** (or publish `dashboard/` to your local Clax).
+1. **Fork the Sentinel dashboard on `clax.dev`:** open **[https://clax.dev/a/z16k3e2grwv0](https://clax.dev/a/z16k3e2grwv0)** and click **Fork** (or publish `dashboard/` to your local Clax).
+   - *Network note:* To let your forked dashboard talk to your Cloud Run URL, either allow your Cloud Run hostname in your fork's `clax.json` (`"net": { "hosts": ["your-service.a.run.app"] }`) **or** enable unrestricted CSP on your fork's site (Sentinel's Cloud Run server already enables CORS for `*.clax.dev` and `localhost:7480`).
 2. Retrieve your auto-generated 256-bit `ADMIN_TOKEN`:
    ```bash
    gcloud secrets versions access latest --secret=ADMIN_TOKEN --project="$GCP_PROJECT_ID"
