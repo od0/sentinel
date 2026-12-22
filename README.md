@@ -43,6 +43,17 @@ Gmail Mailbox ──► Cloud Pub/Sub (users.watch) ──► Cloud Run (/webhoo
 
 ## Quickstart (~5 Minutes)
 
+### Fastest Path: Let Your Coding Agent Set It Up
+
+If you use **Claude Code**, **Antigravity**, or **Codex** with the [Clax](https://clax.dev) plugin, clone the repo and paste this prompt into your agent:
+
+> Set up Sentinel from this repo for my Gmail (`you@yourdomain.com`) in my GCP project (`your-gcp-project`):
+> 1. Run `./deploy/setup-gcp.sh` and `./deploy/deploy.sh` (walk me through adding my `GEMINI_API_KEY` and Gmail OAuth or Workspace Keyless DWD credentials into Secret Manager — never commit or print secrets).
+> 2. Publish `dashboard/` to my Clax as a new artifact titled `Sentinel` with `db` (`read: "admin", write: "admin"`), `downloads`, and `net` pinned to my deployed Cloud Run host.
+> 3. Populate `config/connection` in my Clax DB with my Cloud Run URL and `ADMIN_TOKEN` from Secret Manager, then activate Gmail labels, the 0 ms quarantine filter, and real-time `users.watch()`.
+
+*(Want to preview the UI first without cloning? Open [https://clax.dev/a/z16k3e2grwv0](https://clax.dev/a/z16k3e2grwv0).)*
+
 ### Prerequisites
 - Node.js 20+
 - [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk/docs/install) authenticated to your own GCP project (with billing enabled — Cloud Run & Firestore typically stay in the free tier; Gemini Helium costs ~$1–3/month at normal inbox volume)
@@ -103,15 +114,30 @@ This runs typecheck + tests, deploys Cloud Run, locks down `/webhook/gmail` and 
 
 ### 4. Connect Your Clax Dashboard
 
-1. **Fork the Sentinel dashboard on `clax.dev`:** open **[https://clax.dev/a/z16k3e2grwv0](https://clax.dev/a/z16k3e2grwv0)** and click **Fork** (or publish `dashboard/` to your local Clax).
-   - *Network note:* To let your forked dashboard talk to your Cloud Run URL, either allow your Cloud Run hostname in your fork's `clax.json` (`"net": { "hosts": ["your-service.a.run.app"] }`) **or** enable unrestricted CSP on your fork's site (Sentinel's Cloud Run server already enables CORS for `*.clax.dev` and `localhost:7480`).
-2. Retrieve your auto-generated 256-bit `ADMIN_TOKEN`:
+Choose either option:
+
+- **Option A — Publish `dashboard/` directly to your own Clax (Recommended):**
+  Publish `dashboard/index.html` (with supporting files `app.js`, `live-api.js`, `styles.css`, `seed-data.js`, `icon.svg`) to your local Clax or `clax.dev` with these capabilities:
+  ```json
+  {
+    "db": { "rules": [{ "path": "", "read": "admin", "write": "admin" }] },
+    "downloads": {},
+    "net": { "hosts": ["your-service-xxxxx-uc.a.run.app"] }
+  }
+  ```
+  This keeps Clax's strict CSP intact and lets you customize the UI directly in your local repo.
+- **Option B — Fork on `clax.dev`:**
+  Open **[https://clax.dev/a/z16k3e2grwv0](https://clax.dev/a/z16k3e2grwv0)** and click **Fork**. Allow your Cloud Run hostname in your fork's `clax.json` (`net.hosts`) **or** enable unrestricted CSP on your fork's site (Sentinel's Cloud Run server already allows CORS from `*.clax.dev` and `localhost:7480`).
+
+Then finish setup in the dashboard:
+
+1. Retrieve your auto-generated 256-bit `ADMIN_TOKEN`:
    ```bash
    gcloud secrets versions access latest --secret=ADMIN_TOKEN --project="$GCP_PROJECT_ID"
    ```
-3. Paste your **Cloud Run URL** and **Admin Token** into Sentinel's **Connect Your Backend** card and click **Connect & Verify**. *(Credentials are saved strictly in your own `admin`-only Clax DB — never committed to Git or shared on forks.)*
-4. Click **Activate Gmail** (or `Settings → Sync Labels & Renew Watch`) to create your Gmail labels, install the 0 ms quarantine filter, and start real-time Gmail `users.watch()`.
-5. Run **Dry-Run Inbox** to test against your last 20 real emails, relabel anything you want, and set up a Superhuman Split Inbox for `label:Sentinel/Secondary`.
+2. Paste your **Cloud Run URL** and **Admin Token** into Sentinel's **Connect Your Backend** card and click **Connect & Verify**. *(Credentials are saved strictly in your own `admin`-only Clax DB — never committed to Git or shared across forks.)*
+3. Click **Activate Gmail** (or `Settings → Sync Labels & Renew Watch`) to create your Gmail labels, install the 0 ms quarantine filter, and start real-time Gmail `users.watch()`.
+4. Run **Dry-Run Inbox** to test against your last 20 real emails, relabel anything you want, and set up a Superhuman Split Inbox for `label:Sentinel/Secondary`.
 
 ---
 
