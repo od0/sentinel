@@ -177,7 +177,11 @@
   }
 
   function bucketBehaviorSummary(b) {
-    if (b.keepInInbox) return "Lands in Primary Inbox · Notifies";
+    if (b.keepInInbox) return "Lands in Inbox + Primary · Notifies";
+    const upper = String(b.gmailLabel || "").trim().toUpperCase();
+    if (!upper || upper === "ARCHIVE") {
+      return `Silent (no alert) · ${b.markRead ? "Auto-read" : "Stays unread"} · Archived (no label)`;
+    }
     const readStr = b.markRead ? "Auto-read" : "Stays unread (batch review)";
     const visStr = b.sidebarVisibility === "show" ? "Visible folder" : "Hidden under More";
     return `Silent (no alert) · ${readStr} · ${visStr}`;
@@ -1041,7 +1045,7 @@
               ${
                 items.length > 0
                   ? "Promote corrections into live Gemini Helium examples or <1ms deterministic sender/domain rules."
-                  : 'Press <span class="kbd">L</span> in Superhuman or Gmail with <span class="mono">_triage/feedback-important</span>, <span class="mono">_triage/feedback-secondary</span>, or <span class="mono">_triage/feedback-filtered</span> to pull mistakes here.'
+                  : 'Press <span class="kbd">L</span> in Superhuman or Gmail to move a mistake to <span class="mono">Primary</span> or <span class="mono">Secondary</span> (or <span class="kbd">!</span> for Spam) to pull corrections here.'
               }
             </div>
           </div>
@@ -1649,22 +1653,35 @@
           <div class="client-guide-grid">
             ${buckets
               .map((b) => {
-                const query = b.keepInInbox ? "in:inbox" : `label:${b.gmailLabel}`;
+                const upper = String(b.gmailLabel || "").trim().toUpperCase();
+                const isArchive = !upper || upper === "ARCHIVE";
+                const displayLabel = b.keepInInbox
+                  ? `INBOX + ${b.gmailLabel || "Primary"}`
+                  : isArchive
+                    ? "Archive (no label)"
+                    : b.gmailLabel;
+                const query = b.keepInInbox
+                  ? "in:inbox"
+                  : isArchive
+                    ? "-in:inbox -label:Primary -label:Secondary"
+                    : `label:${b.gmailLabel}`;
                 return `
                   <div class="client-guide-row">
                     <div style="display:flex;align-items:center;gap:8px;min-width:0">
                       <span class="bucket-dot ${dotClass(b)}"></span>
                       <div style="min-width:0">
                         <div style="font-weight:620;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(b.name)}</div>
-                        <div class="mono" style="font-size:11px;color:var(--fg-muted)">${escapeHtml(b.gmailLabel)}</div>
+                        <div class="mono" style="font-size:11px;color:var(--fg-muted)">${escapeHtml(displayLabel)}</div>
                       </div>
                     </div>
                     <div style="color:var(--fg-muted)">${escapeHtml(bucketBehaviorSummary(b))}</div>
                     <div style="display:flex;gap:6px;align-items:center">
                       ${
-                        !b.keepInInbox
-                          ? `<button class="btn btn-xs" data-copy-query="${escapeHtml(query)}" type="button" title="Copy search / Split query">Copy ${escapeHtml(query)}</button>`
-                          : `<span class="badge badge-green">Notifies</span>`
+                        b.keepInInbox
+                          ? `<span class="badge badge-green">Notifies</span>`
+                          : isArchive
+                            ? `<span class="badge badge-neutral">All Mail only</span>`
+                            : `<button class="btn btn-xs" data-copy-query="${escapeHtml(query)}" type="button" title="Copy Gmail search query">Copy ${escapeHtml(query)}</button>`
                       }
                     </div>
                   </div>
@@ -1677,16 +1694,16 @@
             isSuperhuman
               ? `
             <ol class="client-steps">
-              <li><strong>Zero-noise Primary Inbox:</strong> Superhuman notifications and your primary view only show emails routed to <strong>Primary</strong> (<span class="mono">INBOX</span>).</li>
-              <li><strong>Create a Secondary Split Inbox (15s once):</strong> Press <span class="kbd">⌘K</span> → type <strong>Split Inbox Settings</strong> → <strong>New Split</strong> → paste <span class="mono">label:Sentinel/Secondary</span>. Clear it 1–2×/day with <span class="kbd">E</span> — or jump anytime with <span class="kbd">G</span> then <span class="kbd">L</span>.</li>
-              <li><strong>Closed-loop correction:</strong> Press <span class="kbd">L</span> on a misclassified email and apply <span class="mono">_triage/feedback-important</span> (Primary), <span class="mono">_triage/feedback-secondary</span> (Secondary), or <span class="mono">_triage/feedback-filtered</span> (Spam). Cloud Run immediately fixes its Gmail labels and queues it here for 1-click Example or &lt;1ms Rule promotion.</li>
+              <li><strong>Zero-noise Primary Inbox:</strong> Only two custom Gmail labels exist: <span class="mono">Primary</span> and <span class="mono">Secondary</span>. Superhuman notifications and your main Inbox only show emails routed to <strong>Primary</strong> (<span class="mono">INBOX + Primary</span>).</li>
+              <li><strong>Keep Secondary out of your Inbox:</strong> <span class="mono">Secondary</span> emails skip <span class="mono">INBOX</span> and strip Gmail's <span class="mono">IMPORTANT</span> flag so they stay quiet. Press <span class="kbd">G</span> then <span class="kbd">L</span> → <span class="mono">Secondary</span> to batch-clear 1–2×/day. <em>Note:</em> remove any custom <span class="mono">label:Secondary</span> Split Inbox (<span class="kbd">⌘K</span> → <strong>Split Inbox Settings</strong>) if you don't want archived Secondary mail appearing in your Inbox tab bar.</li>
+              <li><strong>Zero-extra-label closed-loop feedback:</strong> Press <span class="kbd">L</span> on any misclassified email and apply <span class="mono">Primary</span> or <span class="mono">Secondary</span> (or <span class="kbd">!</span> for Spam). Cloud Run immediately fixes its Inbox/read state and queues it here for 1-click Example or &lt;1ms Rule promotion.</li>
             </ol>
           `
               : `
             <ol class="client-steps">
-              <li><strong>Quiet Inbox notifications:</strong> Gmail desktop and mobile notifications only fire for emails in <strong>Primary</strong> (<span class="mono">INBOX</span>).</li>
-              <li><strong>Batch-review Secondary folder:</strong> <span class="mono">Sentinel/Secondary</span> sits in Gmail's left sidebar with an <strong>Unread</strong> count and zero push alerts — open 1–2×/day and clear it out.</li>
-              <li><strong>Closed-loop feedback &amp; safety net:</strong> Tag any mistake with <span class="mono">_triage/feedback-important</span>, <span class="mono">_triage/feedback-secondary</span>, or <span class="mono">_triage/feedback-filtered</span> to fix it immediately and pull it into your dashboard queue. <span class="mono">_triage/filtered</span> sits hidden under <em>More ▾</em> and nothing is ever deleted.</li>
+              <li><strong>Quiet Inbox notifications:</strong> Gmail desktop and mobile notifications only fire for emails in <strong>Primary</strong> (<span class="mono">INBOX + Primary</span>).</li>
+              <li><strong>Batch-review Secondary folder:</strong> <span class="mono">Secondary</span> sits cleanly in Gmail's left sidebar with an <strong>Unread</strong> count and zero push alerts — open 1–2×/day and clear it out.</li>
+              <li><strong>Zero-extra-label feedback &amp; safety net:</strong> Apply <span class="mono">Primary</span>, <span class="mono">Secondary</span>, or Spam on any mistake to fix it immediately and pull it into your dashboard queue. Filtered spam is archived silently as read in All Mail (no extra label) — nothing is ever deleted.</li>
             </ol>
           `
           }
@@ -1714,7 +1731,7 @@
               </div>
               <div class="field">
                 <label class="field-label" for="nb-gmail">Gmail Label Path</label>
-                <input class="input mono" id="nb-gmail" type="text" placeholder="e.g. Sentinel/GitHub">
+                <input class="input mono" id="nb-gmail" type="text" placeholder="e.g. GitHub">
               </div>
             </div>
             <div class="field-row">
@@ -1905,8 +1922,8 @@
         title: "1. Native Gmail Quarantine Filter (0 ms)",
         badge: "SMTP Arrival",
         badgeClass: "badge-amber",
-        body: "Runs inside Gmail's own mail servers the exact millisecond an external email arrives. It immediately removes INBOX and applies _triage/pending — before Gmail or Superhuman mobile can fire a push notification. Emails you send yourself (from:me) are excluded.",
-        resource: c.filterId ? `Filter ID: ${c.filterId}` : "Auto-created via POST /admin/setup/gmail",
+        body: "Runs inside Gmail's own mail servers the exact millisecond an external email arrives. It immediately removes INBOX with zero staging labels — before Gmail or Superhuman mobile can fire a push notification. Emails you send yourself (from:me) are excluded.",
+        resource: c.filterId ? `Filter ID: ${c.filterId}` : "Auto-created via POST /admin/setup/gmail (label-free Skip Inbox)",
         auth: "Managed by Gmail directly (runs even if Cloud Run is asleep)",
       },
       pubsub: {
@@ -1921,7 +1938,7 @@
         title: "3. Cloud Scheduler Safety Net & Watch Renewal",
         badge: "Cron Safeguards",
         badgeClass: "badge-blue",
-        body: "Two serverless cron jobs keep triage bullet-proof 24/7: a 2-minute watchdog checks _triage/pending and fails open to INBOX if any email ever sits >120s (and recovers feedback labels), while a daily 08:00 UTC job renews Gmail's 7-day users.watch().",
+        body: "Two serverless cron jobs keep triage bullet-proof 24/7: a 2-minute watchdog scans recent untriaged quarantined mail and fails open to INBOX + Primary if any email ever sits >120s, while a daily 08:00 UTC job renews Gmail's 7-day users.watch().",
         resource: "sentinel-watchdog (*/2 * * * *) · sentinel-renew-watch (0 8 * * *)",
         auth: "OIDC-signed POST as sentinel-invoker",
       },
@@ -1958,18 +1975,18 @@
         auth: "GCP Secret Manager + IAM Workload Identity (gmail.modify, gmail.settings.basic)",
       },
       clients: {
-        title: "8. Gmail & Superhuman (Your Clean Views)",
-        badge: `${buckets.length} Labels`,
+        title: "8. Gmail & Superhuman (Only 2 Clean Labels)",
+        badge: "Primary & Secondary",
         badgeClass: "badge-green",
-        body: "Primary emails are promoted into INBOX (unread, triggering notifications). Secondary emails (Sentinel/Secondary) skip INBOX and stay unread in a visible sidebar folder / Superhuman Split Inbox with zero push alerts so you can clear them 1–2x/day. Spam (_triage/filtered) is marked read and hidden silently — never deleted.",
-        resource: buckets.map((b) => b.gmailLabel).join(" · "),
+        body: "Only two custom Gmail labels exist: Primary and Secondary. Primary emails enter INBOX + Primary (unread, triggering notifications). Secondary emails skip INBOX and strip Gmail's IMPORTANT flag so they stay unread in Secondary with zero push alerts. Spam is archived silently as read (All Mail only, zero custom label) — never deleted.",
+        resource: "Primary (INBOX) · Secondary (silent unread) · Spam (silent archive)",
         auth: "Gmail API users.messages.modify (non-destructive labels only)",
       },
       clax: {
         title: "9. Clax Control Plane, Feedback Loop & <1ms Rules",
         badge: `${(state.policy.few_shot_examples || []).length} Live Examples`,
         badgeClass: "badge-amber",
-        body: "24/7 triage runs independently in your own Google Cloud project even when your laptop is closed. This forkable Clax page talks directly to your Cloud Run /admin/* for Dry-Runs, Evals, live Gmail relabeling, policy edits, and pulling Gmail/Superhuman _triage/feedback-* corrections. Credentials live only in your private admin-only Clax DB.",
+        body: "24/7 triage runs independently in your own Google Cloud project even when your laptop is closed. This forkable Clax page talks directly to your Cloud Run /admin/* for Dry-Runs, Evals, live Gmail relabeling, policy edits, and pulling Gmail/Superhuman relabel corrections (applying Primary, Secondary, or Spam). Credentials live only in your private admin-only Clax DB.",
         resource: "Clax DB (admin-only) → Cloud Run /admin/*",
         auth: "256-bit Bearer ADMIN_TOKEN stored in your own admin-only Clax DB",
       },
@@ -2068,20 +2085,20 @@
                 <text class="node-tag" x="70" y="77.5" text-anchor="middle" fill="var(--b-amber)">0 ms SMTP</text>
                 <text class="node-title" x="40" y="102">Gmail Quarantine Filter</text>
                 <text class="node-sub" x="40" y="119">External mail skips INBOX</text>
-                <text class="node-sub" x="40" y="135">Stamps _triage/pending</text>
+                <text class="node-sub" x="40" y="135">Label-free (0 staging labels)</text>
               </g>
 
               <!-- Node 8: Gmail & Superhuman Views -->
               <g class="${cls("clients")}" data-arch-node="clients">
                 <rect class="node-box" x="28" y="182" width="194" height="148" rx="14"/>
-                <rect x="40" y="193" width="88" height="18" rx="9" fill="var(--imp-soft)"/>
-                <text class="node-tag" x="84" y="205.5" text-anchor="middle" fill="var(--imp)">${buckets.length} Destinations</text>
+                <rect x="40" y="193" width="96" height="18" rx="9" fill="var(--imp-soft)"/>
+                <text class="node-tag" x="88" y="205.5" text-anchor="middle" fill="var(--imp)">2 Clean Labels</text>
                 <text class="node-title" x="40" y="230">Gmail &amp; Superhuman</text>
-                <text class="node-sub" x="40" y="250">● Primary: INBOX (notifies)</text>
-                <text class="node-sub" x="40" y="269">● Secondary: Sentinel/Sec…</text>
-                <text class="node-sub" x="50" y="284">(unread, silent, 1–2×/day)</text>
-                <text class="node-sub" x="40" y="302">● Spam: _triage/filtered</text>
-                <text class="node-sub" x="40" y="319">↻ _triage/feedback-* edits</text>
+                <text class="node-sub" x="40" y="250">● Primary: INBOX + Primary</text>
+                <text class="node-sub" x="40" y="269">● Secondary: unread, silent</text>
+                <text class="node-sub" x="50" y="284">(strips INBOX &amp; IMPORTANT)</text>
+                <text class="node-sub" x="40" y="302">● Spam: silent archive</text>
+                <text class="node-sub" x="40" y="319">↻ Relabel → feedback loop</text>
               </g>
 
               <!-- Node 2: Cloud Pub/Sub -->
@@ -2187,10 +2204,10 @@
         <article class="explainer-card">
           <h3>Life of an Email (0 ms → ~2 seconds)</h3>
           <ol class="explainer-steps">
-            <li><strong>Arrival (0 ms):</strong> Gmail's native filter strips <span class="mono">INBOX</span> and applies <span class="mono">_triage/pending</span>. Neither Gmail nor Superhuman pings your phone.</li>
+            <li><strong>Arrival (0 ms):</strong> Gmail's native filter strips <span class="mono">INBOX</span> cleanly with zero staging labels. Neither Gmail nor Superhuman pings your phone.</li>
             <li><strong>Push (~1 s):</strong> Gmail notifies Pub/Sub, which wakes Cloud Run with an OIDC-signed request containing your mailbox's new <span class="mono">historyId</span>.</li>
-            <li><strong>Decision (~0.9 s):</strong> Cloud Run fetches the email, checks fast deterministic rules (replied threads, calendar invites, teammates, pinned senders/domains), and if needed asks <strong>${escapeHtml(rt.llmModel)}</strong> which label fits best.</li>
-            <li><strong>Delivery:</strong> Primary mail is promoted back to <span class="mono">INBOX</span> (now your notification fires!). Secondary mail lands unread in <span class="mono">Sentinel/Secondary</span> with zero notifications. Spam is marked read in <span class="mono">_triage/filtered</span>.</li>
+            <li><strong>Decision (~0.9 s):</strong> Cloud Run fetches the email, checks fast deterministic rules (replied threads, calendar invites, teammates, pinned senders/domains), and if needed asks <strong>${escapeHtml(rt.llmModel)}</strong> which bucket fits best.</li>
+            <li><strong>Delivery:</strong> Primary mail is promoted back to <span class="mono">INBOX + Primary</span> (now your notification fires!). Secondary mail lands unread in <span class="mono">Secondary</span> (stripping <span class="mono">INBOX</span> &amp; <span class="mono">IMPORTANT</span>) with zero notifications. Spam is archived silently as read — zero extra labels.</li>
           </ol>
         </article>
 
@@ -2202,18 +2219,18 @@
 
         <article class="explainer-card">
           <h3>What Happens If Something Breaks (Fail-Open)</h3>
-          <p>Missing an important email is 10× worse than letting one borderline email through, so three independent safety nets fail open to <span class="mono">INBOX</span>:</p>
+          <p>Missing an important email is 10× worse than letting one borderline email through, so three independent safety nets fail open to <span class="mono">INBOX + Primary</span>:</p>
           <ol class="explainer-steps">
-            <li><strong>Confidence Gate:</strong> If the LLM isn't at least <strong>${Math.round(rt.minFilterConfidence * 100)}%</strong> sure an email should skip Inbox, it promotes it to <span class="mono">INBOX</span> with <span class="mono">_triage/uncertain</span>.</li>
-            <li><strong>LLM Error Rescue:</strong> Any API timeout or rate limit immediately promotes the email to <span class="mono">INBOX</span>.</li>
-            <li><strong>2-Minute Watchdog Cron:</strong> If a Pub/Sub notification is ever dropped, Cloud Scheduler rescues any email waiting &gt;${rt.watchdogTimeoutSeconds}s in <span class="mono">_triage/pending</span> directly into <span class="mono">INBOX</span>. And nothing is ever deleted.</li>
+            <li><strong>Confidence Gate:</strong> If the LLM isn't at least <strong>${Math.round(rt.minFilterConfidence * 100)}%</strong> sure an email should skip Inbox, it promotes it to <span class="mono">INBOX + Primary</span>.</li>
+            <li><strong>LLM Error Rescue:</strong> Any API timeout or rate limit immediately promotes the email to <span class="mono">INBOX + Primary</span>.</li>
+            <li><strong>2-Minute Watchdog Cron:</strong> If a Pub/Sub notification is ever dropped, Cloud Scheduler rescues any recent untriaged email waiting &gt;${rt.watchdogTimeoutSeconds}s directly into <span class="mono">INBOX + Primary</span>. And nothing is ever deleted.</li>
           </ol>
         </article>
 
         <article class="explainer-card">
           <h3>Closed-Loop Feedback &amp; This Clax Control Plane</h3>
           <p>You can close this browser tab and shut your laptop — <strong>24/7 triage runs entirely in your Google Cloud project</strong> (<span class="mono">${escapeHtml(projLabel)}</span>).</p>
-          <p>Tagging any mistake in Gmail or Superhuman with <span class="mono">_triage/feedback-important</span>, <span class="mono">_triage/feedback-secondary</span>, or <span class="mono">_triage/feedback-filtered</span> fixes its Gmail labels within ~1 second and stores it in Firestore. Opening this dashboard pulls those corrections straight into your Feedback Queue — and relabeling here moves the email on Gmail immediately while saving live examples or &lt;1 ms sender/domain rules.</p>
+          <p>Relabeling any mistake in Gmail or Superhuman onto <span class="mono">Primary</span> or <span class="mono">Secondary</span> (or marking Spam) fixes its Inbox/read state within ~1 second and stores it in Firestore — with zero extra feedback labels cluttering your sidebar. Opening this dashboard pulls those corrections straight into your Feedback Queue — and relabeling here moves the email on Gmail immediately while saving live examples or &lt;1 ms sender/domain rules.</p>
         </article>
       </div>
     `;
@@ -3124,7 +3141,7 @@
         return;
       }
       const gmailLabel =
-        (document.getElementById("nb-gmail")?.value || "").trim() || `Sentinel/${name}`;
+        (document.getElementById("nb-gmail")?.value || "").trim() || name;
       const color = document.getElementById("nb-color")?.value || "blue";
       const desc = (document.getElementById("nb-desc")?.value || "").trim();
       const keepInInbox = Boolean(document.getElementById("nb-keep")?.checked);

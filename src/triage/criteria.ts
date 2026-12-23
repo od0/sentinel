@@ -12,7 +12,7 @@ const BucketSchema = z.object({
     .max(40)
     .regex(/^[a-z0-9_-]+$/i, "Bucket id must be alphanumeric/dash/underscore"),
   name: z.string().min(1).max(60),
-  gmailLabel: z.string().min(1).max(80),
+  gmailLabel: z.string().max(80).default("ARCHIVE"),
   keepInInbox: z.boolean().default(false),
   markRead: z.boolean().default(false),
   sidebarVisibility: z.enum(["show", "hide"]).default("show"),
@@ -69,13 +69,13 @@ export const DEFAULT_BUCKETS: TriageBucket[] = [
   {
     id: "primary",
     name: "Primary",
-    gmailLabel: "INBOX",
+    gmailLabel: "Primary",
     keepInInbox: true,
     markRead: false,
     sidebarVisibility: "show",
     color: "green",
     isDefaultFailOpen: true,
-    description: "Important emails that land in Primary Inbox and trigger Gmail / Superhuman notifications.",
+    description: "Important emails that land in Primary Inbox with label Primary and trigger Gmail / Superhuman notifications.",
     criteria: [
       "Direct, personal 1:1 or small-group emails from real humans (colleagues, friends, family, customers, partners, investors, candidates, advisors).",
       "Warm introductions referencing a mutual connection or real prior conversation.",
@@ -90,12 +90,12 @@ export const DEFAULT_BUCKETS: TriageBucket[] = [
   {
     id: "secondary",
     name: "Secondary",
-    gmailLabel: "Sentinel/Secondary",
+    gmailLabel: "Secondary",
     keepInInbox: false,
     markRead: false,
     sidebarVisibility: "show",
     color: "blue",
-    description: "High-volume, low-urgency legitimate mail kept unread in a folder to clear 1–2x/day (zero inbox alerts).",
+    description: "High-volume, low-urgency legitimate mail kept unread under Secondary to clear 1–2x/day (zero inbox alerts).",
     criteria: [
       "GitHub Actions, PR preview bots, CI/CD build/deploy notifications, and routine repository activity.",
       "Linear, Jira, Notion, Slack, Figma, and SaaS workspace digests that do not require immediate action.",
@@ -108,12 +108,12 @@ export const DEFAULT_BUCKETS: TriageBucket[] = [
   {
     id: "spam",
     name: "Spam",
-    gmailLabel: "_triage/filtered",
+    gmailLabel: "ARCHIVE",
     keepInInbox: false,
     markRead: true,
     sidebarVisibility: "hide",
     color: "red",
-    description: "Unsolicited cold AI outreach ('AI slop'), SDR sequences, and unwanted promos — auto-marked read and hidden silently.",
+    description: "Unsolicited cold AI outreach ('AI slop'), SDR sequences, and unwanted promos — archived silently as read with no extra label.",
     criteria: [
       "AI-generated cold outreach ('AI slop'): hyper-templated sales/SDR pitches feigning familiarity ('Hope this finds you well', 'Saw your momentum', 'Quick question about your Q1 roadmap', 'Worth a 15-min chat?').",
       "Fake reply/forward threads: unsolicited pitches using 'Re:' or 'Fwd:' with no actual prior conversation.",

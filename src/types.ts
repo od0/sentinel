@@ -187,14 +187,24 @@ export interface EvalCase {
 }
 
 export const LABEL_NAMES = {
-  PENDING: "_triage/pending",
-  FILTERED: "_triage/filtered",
-  IMPORTANT: "_triage/important",
-  UNCERTAIN: "_triage/uncertain",
-  FEEDBACK_IMPORTANT: "_triage/feedback-important",
-  FEEDBACK_SECONDARY: "_triage/feedback-secondary",
-  FEEDBACK_FILTERED: "_triage/feedback-filtered",
+  PRIMARY: "Primary",
+  SECONDARY: "Secondary",
 } as const;
+
+export const LEGACY_LABEL_NAMES = [
+  "_triage/pending",
+  "_triage/filtered",
+  "_triage/important",
+  "_triage/uncertain",
+  "_triage/feedback-important",
+  "_triage/feedback-secondary",
+  "_triage/feedback-filtered",
+  "_triage",
+  "Sentinel/Review",
+  "Sentinel/Reading",
+  "Sentinel/Secondary",
+  "Sentinel",
+] as const;
 
 export type TriageLabelKey = keyof typeof LABEL_NAMES;
 export type LabelIdMap = Record<TriageLabelKey, string>;

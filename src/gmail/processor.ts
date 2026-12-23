@@ -7,6 +7,7 @@ import {
   type FeedbackRecord,
   type LabelIdMap,
   type ParsedEmail,
+  type TriageBucket,
   type TriageDecision,
   type TriageMode,
   type Verdict,
@@ -41,6 +42,7 @@ export interface WatchdogSummary {
 }
 
 const IGNORED_SYSTEM_LABELS = new Set(["SENT", "DRAFT", "SPAM", "TRASH"]);
+const WATCHDOG_MAX_AGE_SECONDS = 15 * 60; // Only rescue recently arrived mail (never touch old archived mail)
 
 export class MailProcessor {
   private readonly gmail: GmailGateway;
@@ -97,7 +99,6 @@ export class MailProcessor {
         notificationHistoryId,
       });
       await this.store.setHistoryId(notificationHistoryId);
-      // Catch up any pending messages waiting right now
       await this.catchUpScan(labels, summary);
       return summary;
     }
@@ -110,7 +111,7 @@ export class MailProcessor {
     }
 
     const candidateTriageIds = new Set<string>();
-    const feedbackActions = new Map<string, "primary" | "secondary" | "spam">();
+    const feedbackCandidates = new Map<string, "primary" | "secondary" | "spam">();
 
     for (const rec of history.records) {
       for (const added of rec.messagesAdded) {
@@ -119,39 +120,36 @@ export class MailProcessor {
         }
       }
 
+      // Zero-extra-label closed-loop feedback: if the user manually applies
+      // Primary, Secondary, or SPAM to an already-triaged email in Superhuman/Gmail,
+      // detect the change against Firestore's stored decision.
       for (const lblEvent of rec.labelsAdded) {
-        if (lblEvent.addedLabelIds.includes(labels.FEEDBACK_IMPORTANT)) {
-          feedbackActions.set(lblEvent.messageId, "primary");
+        if (lblEvent.addedLabelIds.includes(labels.PRIMARY)) {
+          feedbackCandidates.set(lblEvent.messageId, "primary");
           continue;
         }
-        if (lblEvent.addedLabelIds.includes(labels.FEEDBACK_SECONDARY)) {
-          feedbackActions.set(lblEvent.messageId, "secondary");
+        if (lblEvent.addedLabelIds.includes(labels.SECONDARY)) {
+          feedbackCandidates.set(lblEvent.messageId, "secondary");
           continue;
         }
-        if (lblEvent.addedLabelIds.includes(labels.FEEDBACK_FILTERED)) {
-          feedbackActions.set(lblEvent.messageId, "spam");
+        if (lblEvent.addedLabelIds.includes("SPAM")) {
+          feedbackCandidates.set(lblEvent.messageId, "spam");
           continue;
-        }
-        // In quarantine mode, native filter may surface via labelsAdded(_triage/pending)
-        if (
-          this.mode === "quarantine" &&
-          lblEvent.addedLabelIds.includes(labels.PENDING) &&
-          this.shouldConsiderForTriage(lblEvent.labelIds, labels)
-        ) {
-          candidateTriageIds.add(lblEvent.messageId);
         }
       }
     }
 
-    // 1. Handle explicit user feedback labels first
-    for (const [messageId, targetBucketId] of feedbackActions) {
-      candidateTriageIds.delete(messageId);
+    // 1. Check user-applied Primary/Secondary/SPAM corrections against stored decisions
+    for (const [messageId, targetBucketId] of feedbackCandidates) {
       try {
-        await this.handleFeedbackLabel(messageId, targetBucketId, labels);
-        summary.feedbackCaptured++;
+        const captured = await this.handleFeedbackLabel(messageId, targetBucketId, labels);
+        if (captured) {
+          candidateTriageIds.delete(messageId);
+          summary.feedbackCaptured++;
+        }
       } catch (err) {
         summary.errors++;
-        logger.error("Failed processing feedback label", {
+        logger.error("Failed processing user relabel feedback", {
           messageId,
           targetBucketId,
           error: err instanceof Error ? err.message : String(err),
@@ -192,9 +190,8 @@ export class MailProcessor {
 
   /**
    * Fail-open safety net invoked on a 2-minute Cloud Scheduler cron:
-   * - Recovers any feedback labels whose Pub/Sub event may have been dropped
-   * - Triages recent _triage/pending messages missed by Pub/Sub
-   * - Immediately fails open to INBOX if any _triage/pending message is older than watchdogTimeoutSeconds
+   * - Sweeps recent untriaged quarantined emails missed by Pub/Sub (no _triage/pending label needed)
+   * - Fails open to INBOX + Primary if any untriaged email is older than watchdogTimeoutSeconds
    */
   async runWatchdog(nowMs = Date.now()): Promise<WatchdogSummary> {
     const labels = await this.gmail.ensureLabels();
@@ -205,101 +202,87 @@ export class MailProcessor {
       feedbackRecovered: 0,
     };
 
-    // Recover any unprocessed feedback labels
-    const fbImportant = await this.gmail.listMessageIds(
-      `label:${LABEL_NAMES.FEEDBACK_IMPORTANT}`,
-      25,
-    );
-    for (const id of fbImportant) {
-      await this.handleFeedbackLabel(id, "primary", labels);
-      result.feedbackRecovered++;
-    }
+    if (this.mode === "quarantine") {
+      const candidateIds = await this.gmail.listMessageIds(
+        `is:unread -in:inbox -from:me -in:sent -in:drafts -in:spam -in:trash -label:${LABEL_NAMES.PRIMARY} -label:${LABEL_NAMES.SECONDARY} newer_than:1h`,
+        30,
+      );
 
-    const fbSecondary = await this.gmail.listMessageIds(
-      `label:${LABEL_NAMES.FEEDBACK_SECONDARY}`,
-      25,
-    );
-    for (const id of fbSecondary) {
-      await this.handleFeedbackLabel(id, "secondary", labels);
-      result.feedbackRecovered++;
-    }
+      for (const messageId of candidateIds) {
+        // Skip anything already triaged by Sentinel
+        const existingDecision = await this.store.getDecision(messageId);
+        if (existingDecision) continue;
 
-    const fbFiltered = await this.gmail.listMessageIds(
-      `label:${LABEL_NAMES.FEEDBACK_FILTERED}`,
-      25,
-    );
-    for (const id of fbFiltered) {
-      await this.handleFeedbackLabel(id, "spam", labels);
-      result.feedbackRecovered++;
-    }
+        let email: ParsedEmail;
+        try {
+          email = await this.gmail.getMessage(messageId);
+        } catch (err) {
+          logger.warn("Watchdog could not fetch untriaged message", {
+            messageId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          continue;
+        }
 
-    // Inspect quarantine staging queue
-    const pendingIds = await this.gmail.listMessageIds(`label:${LABEL_NAMES.PENDING}`, 50);
-    result.pendingFound = pendingIds.length;
+        const ageSeconds = (nowMs - email.internalDateMs) / 1000;
+        if (ageSeconds > WATCHDOG_MAX_AGE_SECONDS) {
+          continue;
+        }
 
-    for (const messageId of pendingIds) {
-      let email: ParsedEmail;
-      try {
-        email = await this.gmail.getMessage(messageId);
-      } catch (err) {
-        logger.warn("Watchdog could not fetch pending message", {
-          messageId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-        continue;
-      }
+        result.pendingFound++;
 
-      const ageSeconds = (nowMs - email.internalDateMs) / 1000;
-      if (ageSeconds >= this.watchdogTimeoutSeconds) {
-        // Fail open so no important email is ever stranded in quarantine!
-        await this.gmail.modifyMessageLabels(messageId, {
-          addLabelIds: ["INBOX", labels.UNCERTAIN],
-          removeLabelIds: [labels.PENDING],
-        });
+        if (ageSeconds >= this.watchdogTimeoutSeconds) {
+          const claimed = await this.store.tryClaimMessage(email.id);
+          if (!claimed) continue;
 
-        const meta = this.engine.getCriteriaMeta();
-        const decision: TriageDecision = {
-          messageId: email.id,
-          threadId: email.threadId,
-          decidedAt: new Date(nowMs).toISOString(),
-          mode: this.mode,
-          finalVerdict: "important",
-          rawVerdict: "important",
-          confidence: 0,
-          category: "other",
-          reason: `Watchdog fail-open: message waited ${Math.round(ageSeconds)}s in _triage/pending (limit ${this.watchdogTimeoutSeconds}s).`,
-          signals: ["watchdog_fail_open"],
-          source: "watchdog:fail_open",
-          criteriaVersion: meta.version,
-          criteriaHash: meta.hash,
-          latencyMs: 0,
-          emailSummary: {
-            fromEmail: email.fromEmail,
-            fromName: email.fromName,
-            subject: email.subject,
-            snippet: email.snippet.slice(0, 180),
-          },
-        };
+          const meta = this.engine.getCriteriaMeta();
+          const decision: TriageDecision = {
+            messageId: email.id,
+            threadId: email.threadId,
+            decidedAt: new Date(nowMs).toISOString(),
+            mode: this.mode,
+            finalVerdict: "important",
+            rawVerdict: "important",
+            bucketId: "primary",
+            bucketName: "Primary",
+            targetGmailLabel: LABEL_NAMES.PRIMARY,
+            confidence: 0,
+            category: "other",
+            reason: `Watchdog fail-open: message waited ${Math.round(ageSeconds)}s without triage (limit ${this.watchdogTimeoutSeconds}s).`,
+            signals: ["watchdog_fail_open"],
+            source: "watchdog:fail_open",
+            criteriaVersion: meta.version,
+            criteriaHash: meta.hash,
+            latencyMs: 0,
+            emailSummary: {
+              fromEmail: email.fromEmail,
+              fromName: email.fromName,
+              subject: email.subject,
+              snippet: email.snippet.slice(0, 180),
+            },
+          };
 
-        await this.store.saveDecision(decision);
-        await this.notifier?.notifyImportantEmail(email, decision);
-        result.failedOpen++;
-        logger.warn("Watchdog failed open stranded pending email to INBOX", {
-          messageId,
-          ageSeconds: Math.round(ageSeconds),
-        });
-      } else {
-        const decision = await this.triageMessage(email, labels);
-        if (decision) {
-          result.triaged++;
+          await this.store.saveDecision(decision);
+          await this.gmail.modifyMessageLabels(messageId, {
+            addLabelIds: ["INBOX", labels.PRIMARY],
+          });
+          await this.notifier?.notifyImportantEmail(email, decision);
+          result.failedOpen++;
+          logger.warn("Watchdog failed open stranded email to INBOX + Primary", {
+            messageId,
+            ageSeconds: Math.round(ageSeconds),
+          });
+        } else {
+          const decision = await this.triageMessage(email, labels);
+          if (decision) {
+            result.triaged++;
+          }
         }
       }
-    }
-
-    // In post_inbox mode, sweep any recent untriaged INBOX messages too
-    if (this.mode === "post_inbox") {
+    } else {
+      // post_inbox mode sweep
       const inboxIds = await this.gmail.listMessageIds(
-        `in:inbox -from:me -label:${LABEL_NAMES.IMPORTANT} -label:${LABEL_NAMES.FILTERED} newer_than:2h`,
+        `in:inbox -from:me -label:${LABEL_NAMES.PRIMARY} -label:${LABEL_NAMES.SECONDARY} newer_than:2h`,
         25,
       );
       for (const messageId of inboxIds) {
@@ -343,63 +326,13 @@ export class MailProcessor {
     const labels = await this.gmail.ensureLabels();
     const bucketLabelMap = await this.getManagedBucketLabelIds(labels);
 
-    const allFeedbackAndStaging = [
-      labels.PENDING,
-      labels.UNCERTAIN,
-      labels.FEEDBACK_IMPORTANT,
-      labels.FEEDBACK_SECONDARY,
-      labels.FEEDBACK_FILTERED,
-    ];
-    const allManagedNonInbox = criteria.buckets
-      .filter((b) => b.gmailLabel.toUpperCase() !== "INBOX")
-      .map((b) => bucketLabelMap.get(b.gmailLabel))
-      .filter((id): id is string => Boolean(id && id !== labels.IMPORTANT));
-
     const shouldMarkRead = bucket.keepInInbox
       ? false
       : typeof bucket.markRead === "boolean"
         ? bucket.markRead
         : this.markFilteredAsRead;
 
-    if (bucket.keepInInbox) {
-      const addLabelIds = ["INBOX", labels.IMPORTANT, "UNREAD"];
-      if (bucket.gmailLabel.toUpperCase() !== "INBOX") {
-        const extraId = bucketLabelMap.get(bucket.gmailLabel);
-        if (extraId) addLabelIds.push(extraId);
-      }
-      const removeSet = new Set<string>([
-        labels.FILTERED,
-        ...allManagedNonInbox,
-        ...allFeedbackAndStaging,
-      ]);
-      for (const a of addLabelIds) removeSet.delete(a);
-
-      await this.gmail.modifyMessageLabels(messageId, {
-        addLabelIds,
-        removeLabelIds: [...removeSet],
-      });
-    } else {
-      const targetLabelId = bucketLabelMap.get(bucket.gmailLabel) ?? labels.FILTERED;
-      const addLabelIds = shouldMarkRead ? [targetLabelId] : [targetLabelId, "UNREAD"];
-      const removeSet = new Set<string>([
-        "INBOX",
-        labels.IMPORTANT,
-        labels.FILTERED,
-        ...allManagedNonInbox,
-        ...allFeedbackAndStaging,
-      ]);
-      if (shouldMarkRead) {
-        removeSet.add("UNREAD");
-      }
-      for (const a of addLabelIds) removeSet.delete(a);
-
-      await this.gmail.modifyMessageLabels(messageId, {
-        addLabelIds,
-        removeLabelIds: [...removeSet],
-      });
-    }
-
-    // Update stored decision record in Firestore so recent history reflects the user's fix
+    // Save updated Firestore decision BEFORE modifying Gmail labels so the Pub/Sub echo is ignored
     const existing = await this.store.getDecision(messageId);
     if (existing) {
       const updatedDecision: TriageDecision = {
@@ -409,10 +342,15 @@ export class MailProcessor {
         bucketName: bucket.name,
         targetGmailLabel: bucket.gmailLabel,
         confidence: 1,
-        reason: `Manually moved to ${bucket.name} (${bucket.gmailLabel}) from dashboard`,
+        reason: `Manually moved to ${bucket.name} from dashboard`,
       };
       await this.store.saveDecision(updatedDecision);
     }
+
+    await this.applyBucketTransition(messageId, bucket, labels, bucketLabelMap, {
+      forceUnreadWhenKeepingUnread: true,
+      shouldMarkRead,
+    });
 
     logger.info("Relabeled Gmail message from dashboard", {
       messageId,
@@ -459,8 +397,8 @@ export class MailProcessor {
   private async catchUpScan(labels: LabelIdMap, summary: ProcessSummary): Promise<void> {
     const query =
       this.mode === "quarantine"
-        ? `label:${LABEL_NAMES.PENDING}`
-        : `in:inbox -label:${LABEL_NAMES.IMPORTANT} -label:${LABEL_NAMES.FILTERED} newer_than:1d`;
+        ? `is:unread -in:inbox -from:me -in:sent -in:drafts -in:spam -in:trash -label:${LABEL_NAMES.PRIMARY} -label:${LABEL_NAMES.SECONDARY} newer_than:1h`
+        : `in:inbox -from:me -label:${LABEL_NAMES.PRIMARY} -label:${LABEL_NAMES.SECONDARY} newer_than:1d`;
 
     const ids = await this.gmail.listMessageIds(query, 25);
     for (const id of ids) {
@@ -485,8 +423,8 @@ export class MailProcessor {
   private async getManagedBucketLabelIds(labels: LabelIdMap): Promise<Map<string, string>> {
     const buckets = this.engine.getCriteria().buckets;
     const map = await this.gmail.ensureBucketLabels(buckets);
-    map.set(LABEL_NAMES.FILTERED, labels.FILTERED);
-    map.set(LABEL_NAMES.IMPORTANT, labels.IMPORTANT);
+    map.set(LABEL_NAMES.PRIMARY, labels.PRIMARY);
+    map.set(LABEL_NAMES.SECONDARY, labels.SECONDARY);
     return map;
   }
 
@@ -497,7 +435,7 @@ export class MailProcessor {
   ): boolean {
     if (labelIds.some((l) => IGNORED_SYSTEM_LABELS.has(l))) return false;
     // Already triaged — never re-process (prevents infinite Pub/Sub loops)
-    if (labelIds.includes(labels.IMPORTANT) || labelIds.includes(labels.FILTERED)) {
+    if (labelIds.includes(labels.PRIMARY) || labelIds.includes(labels.SECONDARY)) {
       return false;
     }
     if (extraManagedIds && labelIds.some((l) => extraManagedIds.has(l))) {
@@ -505,7 +443,7 @@ export class MailProcessor {
     }
 
     if (this.mode === "quarantine") {
-      return labelIds.includes(labels.PENDING);
+      return true;
     }
     return labelIds.includes("INBOX");
   }
@@ -523,15 +461,16 @@ export class MailProcessor {
     labels: LabelIdMap,
   ): Promise<TriageDecision | null> {
     const bucketLabelMap = await this.getManagedBucketLabelIds(labels);
-    const managedNonInboxIds = new Set<string>();
+    const managedCustomIds = new Set<string>();
     for (const b of this.engine.getCriteria().buckets) {
-      if (!b.keepInInbox) {
+      const upper = b.gmailLabel.trim().toUpperCase();
+      if (upper && upper !== "INBOX" && upper !== "ARCHIVE" && upper !== "SPAM") {
         const lid = bucketLabelMap.get(b.gmailLabel);
-        if (lid) managedNonInboxIds.add(lid);
+        if (lid) managedCustomIds.add(lid);
       }
     }
 
-    if (!this.shouldConsiderForTriage(email.labelIds, labels, managedNonInboxIds)) {
+    if (!this.shouldConsiderForTriage(email.labelIds, labels, managedCustomIds)) {
       return null;
     }
 
@@ -543,8 +482,10 @@ export class MailProcessor {
 
     try {
       const decision = await this.engine.triage(email);
-      await this.applyGmailAction(email, decision, labels, bucketLabelMap);
+      // Persist decision BEFORE modifying Gmail labels so the resulting Pub/Sub
+      // labelsAdded echo matches previous.bucketId and never looks like user feedback.
       await this.store.saveDecision(decision);
+      await this.applyGmailAction(email, decision, labels, bucketLabelMap);
 
       if (decision.finalVerdict === "important") {
         await this.notifier?.notifyImportantEmail(email, decision);
@@ -566,7 +507,6 @@ export class MailProcessor {
 
       return decision;
     } catch (err) {
-      // Release claim if applying the Gmail label failed so watchdog can retry
       await this.store.releaseClaim(email.id);
       throw err;
     }
@@ -578,7 +518,6 @@ export class MailProcessor {
     labels: LabelIdMap,
     bucketLabelMap: Map<string, string>,
   ): Promise<void> {
-    const isFailOpen = decision.source.startsWith("llm:fail_open");
     const criteria = this.engine.getCriteria();
     const bucket =
       (decision.bucketId ? criteria.bucketsById.get(decision.bucketId) : undefined) ??
@@ -586,48 +525,102 @@ export class MailProcessor {
         ? criteria.defaultInboxBucket
         : criteria.defaultSpamBucket);
 
+    const shouldMarkRead = bucket.keepInInbox
+      ? false
+      : typeof bucket.markRead === "boolean"
+        ? bucket.markRead
+        : this.markFilteredAsRead;
+
+    await this.applyBucketTransition(email.id, bucket, labels, bucketLabelMap, {
+      forceUnreadWhenKeepingUnread: false,
+      shouldMarkRead,
+    });
+  }
+
+  private async applyBucketTransition(
+    messageId: string,
+    bucket: TriageBucket,
+    labels: LabelIdMap,
+    bucketLabelMap: Map<string, string>,
+    opts: { forceUnreadWhenKeepingUnread: boolean; shouldMarkRead: boolean },
+  ): Promise<void> {
+    const criteria = this.engine.getCriteria();
+    const NON_LABEL = new Set(["", "INBOX", "ARCHIVE", "SPAM", "TRASH"]);
+
+    const allManagedBucketLabelIds = new Set<string>([labels.PRIMARY, labels.SECONDARY]);
+    for (const b of criteria.buckets) {
+      const upper = b.gmailLabel.trim().toUpperCase();
+      if (!NON_LABEL.has(upper)) {
+        const lid = bucketLabelMap.get(b.gmailLabel);
+        if (lid) allManagedBucketLabelIds.add(lid);
+      }
+    }
+
     if (bucket.keepInInbox) {
-      const addLabelIds = [labels.IMPORTANT];
-      const removeLabelIds: string[] = [];
-
-      if (bucket.gmailLabel.toUpperCase() !== "INBOX") {
+      const addLabelIds = ["INBOX", labels.PRIMARY];
+      if (opts.forceUnreadWhenKeepingUnread) {
+        addLabelIds.push("UNREAD");
+      }
+      const upper = bucket.gmailLabel.trim().toUpperCase();
+      if (!NON_LABEL.has(upper) && bucket.gmailLabel !== LABEL_NAMES.PRIMARY) {
         const extraId = bucketLabelMap.get(bucket.gmailLabel);
-        if (extraId) addLabelIds.push(extraId);
+        if (extraId && !addLabelIds.includes(extraId)) addLabelIds.push(extraId);
       }
 
-      if (this.mode === "quarantine") {
-        addLabelIds.push("INBOX");
-        removeLabelIds.push(labels.PENDING);
-      }
-      if (isFailOpen) {
-        addLabelIds.push(labels.UNCERTAIN);
-      }
+      const removeSet = new Set<string>(allManagedBucketLabelIds);
+      for (const a of addLabelIds) removeSet.delete(a);
 
-      await this.gmail.modifyMessageLabels(email.id, { addLabelIds, removeLabelIds });
+      await this.gmail.modifyMessageLabels(messageId, {
+        addLabelIds,
+        removeLabelIds: [...removeSet],
+      });
     } else {
-      const targetId = bucketLabelMap.get(bucket.gmailLabel) ?? labels.FILTERED;
-      const addLabelIds = [targetId];
-      const removeLabelIds: string[] =
-        this.mode === "quarantine" ? [labels.PENDING, "INBOX"] : ["INBOX"];
-
-      // Respect per-bucket markRead (Review/Reading stay UNREAD; AI Slop is marked READ)
-      const shouldMarkRead =
-        typeof bucket.markRead === "boolean" ? bucket.markRead : this.markFilteredAsRead;
-      if (shouldMarkRead) {
-        removeLabelIds.push("UNREAD");
+      const upper = bucket.gmailLabel.trim().toUpperCase();
+      const addLabelIds: string[] = [];
+      if (!NON_LABEL.has(upper)) {
+        const targetId =
+          bucketLabelMap.get(bucket.gmailLabel) ??
+          (bucket.id === "secondary" ? labels.SECONDARY : undefined);
+        if (targetId) addLabelIds.push(targetId);
+      } else if (upper === "SPAM") {
+        addLabelIds.push("SPAM");
+      }
+      if (!opts.shouldMarkRead && opts.forceUnreadWhenKeepingUnread) {
+        addLabelIds.push("UNREAD");
       }
 
-      await this.gmail.modifyMessageLabels(email.id, { addLabelIds, removeLabelIds });
+      // Always strip INBOX and Gmail's auto-IMPORTANT flag so Secondary & Spam
+      // never show up in Gmail Priority Inbox or Superhuman's Important/Primary view.
+      const removeSet = new Set<string>(["INBOX", "IMPORTANT", ...allManagedBucketLabelIds]);
+      if (opts.shouldMarkRead) {
+        removeSet.add("UNREAD");
+      }
+      for (const a of addLabelIds) removeSet.delete(a);
+
+      await this.gmail.modifyMessageLabels(messageId, {
+        addLabelIds,
+        removeLabelIds: [...removeSet],
+      });
     }
   }
 
+  /**
+   * Detects when the user manually moves a previously-triaged email onto Primary,
+   * Secondary, or SPAM inside Superhuman or Gmail — immediately harmonizes the
+   * Gmail labels and saves a FeedbackRecord for the dashboard.
+   */
   private async handleFeedbackLabel(
     messageId: string,
     targetKey: "primary" | "secondary" | "spam",
     labels: LabelIdMap,
-  ): Promise<void> {
-    const email = await this.gmail.getMessage(messageId);
+  ): Promise<boolean> {
     const previous = await this.store.getDecision(messageId);
+    // Ignore untriaged messages and echoes of Sentinel's own label writes
+    if (!previous || previous.bucketId === targetKey) {
+      return false;
+    }
+
+    const email = await this.gmail.getMessage(messageId);
     const criteria = this.engine.getCriteria();
     const bucketLabelMap = await this.getManagedBucketLabelIds(labels);
 
@@ -648,8 +641,8 @@ export class MailProcessor {
       capturedAt: new Date().toISOString(),
       expectedVerdict,
       expectedBucketId: bucket.id,
-      previousVerdict: previous?.finalVerdict,
-      previousBucketId: previous?.bucketId,
+      previousVerdict: previous.finalVerdict,
+      previousBucketId: previous.bucketId,
       exported: false,
       email: {
         fromRaw: email.fromRaw,
@@ -669,67 +662,42 @@ export class MailProcessor {
     };
 
     await this.store.saveFeedback(record);
+    await this.store.saveDecision({
+      ...previous,
+      finalVerdict: expectedVerdict,
+      bucketId: bucket.id,
+      bucketName: bucket.name,
+      targetGmailLabel: bucket.gmailLabel,
+      confidence: 1,
+      reason: `User corrected to ${bucket.name} in Gmail/Superhuman`,
+    });
 
-    const allFeedbackAndStaging = [
-      labels.PENDING,
-      labels.UNCERTAIN,
-      labels.FEEDBACK_IMPORTANT,
-      labels.FEEDBACK_SECONDARY,
-      labels.FEEDBACK_FILTERED,
-    ];
-    const allManagedNonInbox = criteria.buckets
-      .filter((b) => b.gmailLabel.toUpperCase() !== "INBOX")
-      .map((b) => bucketLabelMap.get(b.gmailLabel))
-      .filter((id): id is string => Boolean(id && id !== labels.IMPORTANT));
-
-    if (bucket.keepInInbox) {
-      const addLabelIds = ["INBOX", labels.IMPORTANT, "UNREAD"];
-      if (bucket.gmailLabel.toUpperCase() !== "INBOX") {
-        const extraId = bucketLabelMap.get(bucket.gmailLabel);
-        if (extraId) addLabelIds.push(extraId);
-      }
-      const removeSet = new Set<string>([
-        labels.FILTERED,
-        ...allManagedNonInbox,
-        ...allFeedbackAndStaging,
-      ]);
-      for (const a of addLabelIds) removeSet.delete(a);
-
+    // For SPAM, the user already moved it into Gmail's native SPAM folder; just strip Primary/Secondary
+    if (targetKey === "spam") {
       await this.gmail.modifyMessageLabels(messageId, {
-        addLabelIds,
-        removeLabelIds: [...removeSet],
+        removeLabelIds: ["INBOX", "IMPORTANT", "UNREAD", labels.PRIMARY, labels.SECONDARY],
       });
     } else {
-      const targetLabelId = bucketLabelMap.get(bucket.gmailLabel) ?? labels.FILTERED;
-      const shouldMarkRead =
-        typeof bucket.markRead === "boolean" ? bucket.markRead : this.markFilteredAsRead;
-      const addLabelIds = shouldMarkRead ? [targetLabelId] : [targetLabelId, "UNREAD"];
-      const removeSet = new Set<string>([
-        "INBOX",
-        labels.IMPORTANT,
-        labels.FILTERED,
-        ...allManagedNonInbox,
-        ...allFeedbackAndStaging,
-      ]);
-      if (shouldMarkRead) {
-        removeSet.add("UNREAD");
-      }
-      for (const a of addLabelIds) removeSet.delete(a);
-
-      await this.gmail.modifyMessageLabels(messageId, {
-        addLabelIds,
-        removeLabelIds: [...removeSet],
+      const shouldMarkRead = bucket.keepInInbox
+        ? false
+        : typeof bucket.markRead === "boolean"
+          ? bucket.markRead
+          : this.markFilteredAsRead;
+      await this.applyBucketTransition(messageId, bucket, labels, bucketLabelMap, {
+        forceUnreadWhenKeepingUnread: true,
+        shouldMarkRead,
       });
     }
 
-    logger.info("Captured user feedback and applied inbox correction", {
+    logger.info("Captured user relabel feedback and harmonized Gmail labels", {
       messageId,
       from: email.fromEmail,
       subject: email.subject,
       expectedBucketId: bucket.id,
       expectedVerdict,
-      previousBucketId: previous?.bucketId,
-      previousVerdict: previous?.finalVerdict,
+      previousBucketId: previous.bucketId,
     });
+
+    return true;
   }
 }

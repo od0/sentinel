@@ -4,6 +4,7 @@ import { logger } from "../logger.js";
 import { parseGmailMessage } from "../triage/email-parser.js";
 import {
   LABEL_NAMES,
+  LEGACY_LABEL_NAMES,
   type LabelIdMap,
   type ParsedEmail,
   type TriageBucket,
@@ -26,6 +27,15 @@ export interface WatchResult {
   expirationMs: number;
 }
 
+export interface LegacyCleanupResult {
+  deletedLabels: string[];
+  migratedToPrimary: number;
+  migratedToSecondary: number;
+  removedLegacyFilters: number;
+  filter: { filterId: string; alreadyExisted: boolean };
+  remainingUserLabels: string[];
+}
+
 export interface GmailGateway {
   ensureLabels(): Promise<LabelIdMap>;
   ensureBucketLabels(buckets: TriageBucket[]): Promise<Map<string, string>>;
@@ -38,7 +48,8 @@ export interface GmailGateway {
     opts: { addLabelIds?: string[]; removeLabelIds?: string[] },
   ): Promise<void>;
   startWatch(topicName: string): Promise<WatchResult>;
-  createQuarantineFilter(pendingLabelId: string): Promise<{ filterId: string; alreadyExisted: boolean }>;
+  createQuarantineFilter(): Promise<{ filterId: string; alreadyExisted: boolean }>;
+  cleanupLegacyLabelsAndMigrate?(): Promise<LegacyCleanupResult>;
 }
 
 export interface GoogleGmailConfig {
@@ -182,21 +193,6 @@ export class GoogleGmailGateway implements GmailGateway {
       }
     }
 
-    // Ensure parent "_triage" container label exists (hidden from sidebar)
-    if (!byName.has("_triage")) {
-      const created = await this.gmail.users.labels.create({
-        userId: "me",
-        requestBody: {
-          name: "_triage",
-          labelListVisibility: "labelHide",
-          messageListVisibility: "hide",
-        },
-      });
-      if (created.data.id) {
-        byName.set("_triage", created.data.id);
-      }
-    }
-
     const result = {} as LabelIdMap;
 
     for (const [key, name] of Object.entries(LABEL_NAMES) as Array<[TriageLabelKey, string]>) {
@@ -206,17 +202,12 @@ export class GoogleGmailGateway implements GmailGateway {
         continue;
       }
 
-      // Feedback labels stay selectable in Gmail/Superhuman UI; internal & filtered labels stay hidden
-      const isFeedbackLabel =
-        key === "FEEDBACK_IMPORTANT" ||
-        key === "FEEDBACK_SECONDARY" ||
-        key === "FEEDBACK_FILTERED";
       const created = await this.gmail.users.labels.create({
         userId: "me",
         requestBody: {
           name,
-          labelListVisibility: isFeedbackLabel ? "labelShow" : "labelHide",
-          messageListVisibility: isFeedbackLabel ? "show" : "hide",
+          labelListVisibility: "labelShow",
+          messageListVisibility: "show",
         },
       });
 
@@ -235,12 +226,13 @@ export class GoogleGmailGateway implements GmailGateway {
   }
 
   async ensureBucketLabels(buckets: TriageBucket[]): Promise<Map<string, string>> {
+    const NON_CREATABLE = new Set(["", "INBOX", "ARCHIVE", "SPAM", "TRASH"]);
     const needed = buckets
       .map((b) => ({
         name: b.gmailLabel.trim(),
         show: b.sidebarVisibility === "show",
       }))
-      .filter((b) => b.name && b.name.toUpperCase() !== "INBOX");
+      .filter((b) => !NON_CREATABLE.has(b.name.toUpperCase()));
 
     const allCached = needed.every((b) => this.cachedCustomLabelIds.has(b.name));
     if (allCached) {
@@ -449,16 +441,15 @@ export class GoogleGmailGateway implements GmailGateway {
 
   /**
    * Creates the native Gmail filter that intercepts all incoming external mail
-   * at SMTP delivery time (0ms latency): Skip Inbox + Apply _triage/pending.
+   * at SMTP delivery time (0ms latency): Skip Inbox cleanly with zero staging labels.
    */
-  async createQuarantineFilter(
-    pendingLabelId: string,
-  ): Promise<{ filterId: string; alreadyExisted: boolean }> {
+  async createQuarantineFilter(): Promise<{ filterId: string; alreadyExisted: boolean }> {
     const existing = await this.gmail.users.settings.filters.list({ userId: "me" });
     for (const f of existing.data.filter ?? []) {
-      const addsPending = (f.action?.addLabelIds ?? []).includes(pendingLabelId);
       const skipsInbox = (f.action?.removeLabelIds ?? []).includes("INBOX");
-      if (addsPending && skipsInbox && f.id) {
+      const addsNone = (f.action?.addLabelIds ?? []).length === 0;
+      const excludesMe = (f.criteria?.negatedQuery ?? "").includes("from:me");
+      if (skipsInbox && addsNone && excludesMe && f.id) {
         return { filterId: f.id, alreadyExisted: true };
       }
     }
@@ -472,7 +463,6 @@ export class GoogleGmailGateway implements GmailGateway {
           negatedQuery: "from:me",
         },
         action: {
-          addLabelIds: [pendingLabelId],
           removeLabelIds: ["INBOX"],
         },
       },
@@ -481,6 +471,122 @@ export class GoogleGmailGateway implements GmailGateway {
     return {
       filterId: created.data.id ?? "unknown",
       alreadyExisted: false,
+    };
+  }
+
+  /**
+   * Migrates messages off legacy _triage/* and Sentinel/* labels onto the
+   * clean Primary / Secondary labels, upgrades the 0ms quarantine filter to
+   * label-free Skip Inbox, and deletes all legacy extraneous Sentinel labels.
+   */
+  async cleanupLegacyLabelsAndMigrate(): Promise<LegacyCleanupResult> {
+    this.cachedLabels = null;
+    this.cachedCustomLabelIds.clear();
+
+    const labels = await this.ensureLabels();
+    const allRes = await this.gmail.users.labels.list({ userId: "me" });
+    const allLabels = allRes.data.labels ?? [];
+    const byName = new Map<string, string>();
+    for (const lbl of allLabels) {
+      if (lbl.name && lbl.id) byName.set(lbl.name, lbl.id);
+    }
+
+    // 1. Migrate Sentinel/Secondary (plus any legacy Review/Reading) -> Secondary
+    //    ensuring INBOX & IMPORTANT are stripped so Superhuman/Gmail never show them in Inbox
+    let migratedToSecondary = 0;
+    const secondaryLegacyQueries: Array<[string, string]> = [
+      ["Sentinel/Secondary", "label:sentinel-secondary"],
+      ["Sentinel/Review", "label:sentinel-review"],
+      ["Sentinel/Reading", "label:sentinel-reading"],
+    ];
+    const seenSecondaryIds = new Set<string>();
+    for (const [legacyName, query] of secondaryLegacyQueries) {
+      if (!byName.has(legacyName)) continue;
+      const secIds = await this.listMessageIds(query, 500);
+      for (const id of secIds) {
+        if (seenSecondaryIds.has(id)) continue;
+        seenSecondaryIds.add(id);
+        await this.modifyMessageLabels(id, {
+          addLabelIds: [labels.SECONDARY],
+          removeLabelIds: ["INBOX", "IMPORTANT"],
+        });
+        migratedToSecondary++;
+      }
+    }
+
+    // 2. Migrate _triage/important -> Primary (preserving each message's current INBOX state)
+    let migratedToPrimary = 0;
+    if (byName.has("_triage/important")) {
+      const priIds = await this.listMessageIds("label:_triage-important", 500);
+      for (const id of priIds) {
+        await this.modifyMessageLabels(id, {
+          addLabelIds: [labels.PRIMARY],
+        });
+        migratedToPrimary++;
+      }
+    }
+
+    // 3. Remove any legacy quarantine filter referencing _triage/pending, then install label-free filter
+    const pendingId = byName.get("_triage/pending");
+    let removedLegacyFilters = 0;
+    const filtersRes = await this.gmail.users.settings.filters.list({ userId: "me" });
+    for (const f of filtersRes.data.filter ?? []) {
+      const addsPending = pendingId ? (f.action?.addLabelIds ?? []).includes(pendingId) : false;
+      if (addsPending && f.id) {
+        await this.gmail.users.settings.filters.delete({ userId: "me", id: f.id });
+        removedLegacyFilters++;
+        logger.info("Deleted legacy _triage/pending quarantine filter", { filterId: f.id });
+      }
+    }
+    const filter = await this.createQuarantineFilter();
+
+    // 4. Delete all legacy _triage* and Sentinel* labels (children first)
+    const legacySet = new Set<string>(LEGACY_LABEL_NAMES);
+    const toDelete = allLabels
+      .filter((lbl) => {
+        const n = lbl.name ?? "";
+        return (
+          Boolean(lbl.id) &&
+          (legacySet.has(n) ||
+            n === "_triage" ||
+            n.startsWith("_triage/") ||
+            n === "Sentinel" ||
+            n.startsWith("Sentinel/"))
+        );
+      })
+      .sort((a, b) => (b.name?.length ?? 0) - (a.name?.length ?? 0));
+
+    const deletedLabels: string[] = [];
+    for (const lbl of toDelete) {
+      try {
+        await this.gmail.users.labels.delete({ userId: "me", id: lbl.id! });
+        deletedLabels.push(lbl.name!);
+        logger.info("Deleted extraneous Gmail label", { name: lbl.name, id: lbl.id });
+      } catch (err) {
+        logger.warn("Could not delete legacy Gmail label", {
+          name: lbl.name,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    this.cachedLabels = null;
+    this.cachedCustomLabelIds.clear();
+    await this.ensureLabels();
+
+    const afterRes = await this.gmail.users.labels.list({ userId: "me" });
+    const remainingUserLabels = (afterRes.data.labels ?? [])
+      .filter((l) => l.type === "user" && l.name)
+      .map((l) => l.name!)
+      .sort();
+
+    return {
+      deletedLabels,
+      migratedToPrimary,
+      migratedToSecondary,
+      removedLegacyFilters,
+      filter,
+      remainingUserLabels,
     };
   }
 }

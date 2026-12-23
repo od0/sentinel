@@ -347,7 +347,7 @@ export function createApp(deps: ServerDeps): Hono {
 
       let filterResult: { filterId: string; alreadyExisted: boolean } | null = null;
       if (mode === "quarantine") {
-        filterResult = await deps.gmail.createQuarantineFilter(labels.PENDING);
+        filterResult = await deps.gmail.createQuarantineFilter();
       }
 
       let watch: { historyId: string; expiresAt: string } | null = null;
@@ -376,6 +376,27 @@ export function createApp(deps: ServerDeps): Hono {
       });
     } catch (err) {
       logger.error("Admin Gmail setup failed", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        500,
+      );
+    }
+  });
+
+  app.post("/admin/cleanup/legacy-labels", async (c) => {
+    if (!verifyAdminAuth(c)) {
+      return c.json({ error: "unauthorized" }, 401);
+    }
+    if (!deps.gmail?.cleanupLegacyLabelsAndMigrate) {
+      return c.json({ ok: false, error: "cleanup_unavailable" }, 500);
+    }
+    try {
+      const result = await deps.gmail.cleanupLegacyLabelsAndMigrate();
+      return c.json({ ok: true, ...result });
+    } catch (err) {
+      logger.error("Legacy label cleanup failed", {
         error: err instanceof Error ? err.message : String(err),
       });
       return c.json(

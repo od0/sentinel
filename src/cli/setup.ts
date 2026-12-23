@@ -107,13 +107,13 @@ async function runLabels(): Promise<void> {
 
 async function runFilter(): Promise<void> {
   const { gmail } = buildGateway();
-  const labels = await gmail.ensureLabels();
-  const res = await gmail.createQuarantineFilter(labels.PENDING);
+  await gmail.ensureLabels();
+  const res = await gmail.createQuarantineFilter();
   if (res.alreadyExisted) {
     console.log(`Quarantine filter already exists (id=${res.filterId}).`);
   } else {
     console.log(
-      `Created Gmail quarantine filter (id=${res.filterId}): incoming external mail now skips Inbox into ${LABEL_NAMES.PENDING} at 0ms.`,
+      `Created Gmail quarantine filter (id=${res.filterId}): incoming external mail now skips Inbox at 0ms (zero extra labels).`,
     );
   }
 }
