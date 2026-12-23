@@ -207,6 +207,63 @@ llm_policy:
     expect(teammateViaGroup.fromEmail).toBe("alex@acme.com");
     expect(evaluateDeterministicRules(teammateViaGroup, criteria)?.source).toBe("rule:org_domain");
   });
+
+  it("routes automated calendar RSVP notifications to Secondary even from teammates or with .ics", () => {
+    const teammateAccepted = parseGmailMessage({
+      id: "cal-1",
+      threadId: "t-cal-1",
+      snippet: "Alex Kesling has accepted this invitation.",
+      payload: {
+        mimeType: "multipart/mixed",
+        headers: [
+          { name: "From", value: "Alex Kesling <alex@acme.com>" },
+          { name: "Sender", value: "Google Calendar <calendar-notification@google.com>" },
+          { name: "X-Google-Calendar-Notification", value: "rsvpAccepted" },
+          { name: "Auto-Submitted", value: "auto-generated" },
+          { name: "Subject", value: "Accepted: Coffee @ Tue Dec 22, 2026 4pm - 4:30pm" },
+        ],
+        parts: [
+          {
+            mimeType: "text/plain",
+            body: { data: Buffer.from("Alex Kesling has accepted this invitation.").toString("base64url") },
+          },
+          { mimeType: "application/ics", filename: "invite.ics", body: {} },
+        ],
+      },
+    });
+    const m1 = evaluateDeterministicRules(teammateAccepted, criteria);
+    expect(m1?.source).toBe("rule:calendar_notification");
+    expect(m1?.verdict).toBe("filtered");
+    expect(m1?.bucket.id).toBe("secondary");
+
+    const externalAccepted = normalizeEvalEmail("cal-2", {
+      fromRaw: "Joel <joel@external.com>",
+      subject: "Accepted: Sync @ Tue Dec 22, 2026",
+      bodyText: "Joel has accepted this invitation.",
+      hasCalendarInvite: true,
+    });
+    const m2 = evaluateDeterministicRules(externalAccepted, criteria);
+    expect(m2?.source).toBe("rule:calendar_notification");
+    expect(m2?.bucket.id).toBe("secondary");
+
+    // Brand-new calendar invitation still fast-paths to Primary
+    const newInvite = normalizeEvalEmail("cal-3", {
+      fromRaw: "Joel <joel@external.com>",
+      subject: "Invitation: Coffee @ Thu Jan 7, 2027",
+      bodyText: "You have been invited to the following event.",
+      hasCalendarInvite: true,
+    });
+    expect(evaluateDeterministicRules(newInvite, criteria)?.source).toBe("rule:calendar_invite");
+
+    // Calendar update with an explicit human note stays Primary
+    const updateWithNote = normalizeEvalEmail("cal-4", {
+      fromRaw: "Joel <joel@external.com>",
+      subject: "Updated invitation with note: Coffee @ Thu Jan 7, 2027",
+      bodyText: "Note from Joel: Pushing 15 min so I can grab coffee.",
+      hasCalendarInvite: true,
+    });
+    expect(evaluateDeterministicRules(updateWithNote, criteria)?.source).toBe("rule:calendar_invite");
+  });
 });
 
 describe("TriageEngine fail-open & prompt security", () => {

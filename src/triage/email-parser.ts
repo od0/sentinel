@@ -161,6 +161,8 @@ export function parseGmailMessage(
   const parsedHeaders: ParsedEmail["headers"] = {
     listUnsubscribe: getHeader(headers, "List-Unsubscribe"),
     listId: getHeader(headers, "List-ID"),
+    sender: getHeader(headers, "Sender"),
+    googleCalendarNotification: getHeader(headers, "X-Google-Calendar-Notification"),
     originalSender: getHeader(headers, "X-Original-Sender"),
     originalFrom: getHeader(headers, "X-Original-From"),
     googleGroupId: getHeader(headers, "X-Google-Group-Id"),

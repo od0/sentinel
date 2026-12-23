@@ -76,6 +76,7 @@ window.SENTINEL_SEED = {
         domains: [],
         criteria: [
           "GitHub Actions, PR preview bots, CI/CD build/deploy alerts, and routine repository/issue notifications.",
+          "Automated calendar RSVP and status notifications (Accepted, Tentatively accepted, Declined, Updated invitation, meeting reminders without a personal note).",
           "Linear, Jira, Notion, Slack, Figma, and workspace digests that do not require immediate interruption.",
           "Routine receipts, monthly SaaS invoices, order/shipping updates, and SaaS Terms of Service / Privacy / product updates from tools I use.",
           "Subscribed newsletters, Substacks, founder essays, industry digests, and event announcements from publications or groups I follow.",

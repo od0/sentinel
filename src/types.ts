@@ -67,6 +67,8 @@ export interface ParsedEmail {
   headers: {
     listUnsubscribe?: string;
     listId?: string;
+    sender?: string;
+    googleCalendarNotification?: string;
     originalSender?: string;
     originalFrom?: string;
     googleGroupId?: string;
@@ -105,6 +107,7 @@ export type DecisionSource =
   | "rule:org_domain"
   | "rule:participated_thread"
   | "rule:calendar_invite"
+  | "rule:calendar_notification"
   | "rule:important_subject"
   | "rule:blocked_sender"
   | "rule:blocked_domain"
