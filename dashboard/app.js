@@ -1123,6 +1123,113 @@
   // CENTER STAGE RENDERERS (SENSE VISUAL LANGUAGE)
   // =========================================================================
 
+  function renderReplayRowInner(row, idx, buckets) {
+    const decB = decisionBucket(row.decision);
+    const picked = row.pickedBucketId || decB.id;
+    const pickedB = getBucket(picked);
+    const sender = extractSenderInfo(row.email);
+    return `
+      <div class="results-top">
+        <div class="results-meta">
+          <div class="results-subject">${escapeHtml(sender.name || sender.email)} — ${escapeHtml(row.email.subject)}</div>
+          <div class="results-sub">${escapeHtml(row.decision.reason)}</div>
+        </div>
+        <div class="results-right">
+          <span class="badge ${badgeClass(decB)}" title="Gmail label: ${escapeHtml(decB.gmailLabel)}">${escapeHtml(decB.name)} ${Math.round((row.decision.confidence ?? 0) * 100)}%</span>
+        </div>
+      </div>
+      <div class="results-actions">
+        <div class="results-action-group">
+          <select class="select-pill" data-replay-bucket="${idx}" aria-label="Choose destination label">
+            ${buckets
+              .map(
+                (b) =>
+                  `<option value="${escapeHtml(b.id)}" ${picked === b.id ? "selected" : ""}>${escapeHtml(b.name)}</option>`,
+              )
+              .join("")}
+          </select>
+          <button class="btn btn-primary btn-xs" data-save-replay="${idx}" type="button" ${row.savedExample ? "disabled" : ""}>
+            ${row.savedExample ? "Saved & Moved" : "Save & Move"}
+          </button>
+        </div>
+        <div class="results-action-group" data-replay-rule-group="${idx}">
+          ${
+            row.promotedRule
+              ? `<span class="badge badge-imp">${escapeHtml(row.promotedRule)}</span>`
+              : `
+            ${
+              sender.email
+                ? `<button class="btn btn-rule btn-xs" data-replay-rule-sender="${idx}" type="button" title="Always route ${escapeHtml(sender.email)} → ${escapeHtml(pickedB.name)} (<1ms rule)">Always Sender</button>`
+                : ""
+            }
+            ${
+              !sender.isConsumerDomain
+                ? `<button class="btn btn-rule btn-xs" data-replay-rule-domain="${idx}" type="button" title="Always route @${escapeHtml(sender.domain)} → ${escapeHtml(pickedB.name)} (<1ms rule)">Always @${escapeHtml(sender.domain)}</button>`
+                : ""
+            }
+          `
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  function renderRecentRowInner(dec, buckets) {
+    const b = decisionBucket(dec);
+    const msgId = dec.messageId || "";
+    const pickedId = state.recentPicks[msgId] || b.id;
+    const pickedB = getBucket(pickedId);
+    const sender = extractSenderInfo(dec.emailSummary || {});
+    const subj = dec.emailSummary?.subject || "(no subject)";
+    const promoted = state.recentPromoted[msgId];
+    return `
+      <div class="results-top">
+        <div class="results-meta">
+          <div class="results-subject">${escapeHtml(sender.name || sender.email || "Sender")} — ${escapeHtml(subj)}</div>
+          <div class="results-sub">${escapeHtml(dec.reason)}</div>
+        </div>
+        <div class="results-right">
+          <span class="badge ${badgeClass(b)}" title="Gmail label: ${escapeHtml(b.gmailLabel)}">${escapeHtml(b.name)} ${Math.round((dec.confidence ?? 0) * 100)}%</span>
+        </div>
+      </div>
+      ${
+        sender.email
+          ? `
+        <div class="results-actions">
+          <div class="results-action-group">
+            <select class="select-pill" data-recent-bucket="${escapeHtml(msgId)}" aria-label="Rule destination">
+              ${buckets
+                .map(
+                  (bk) =>
+                    `<option value="${escapeHtml(bk.id)}" ${pickedId === bk.id ? "selected" : ""}>${escapeHtml(bk.name)}</option>`,
+                )
+                .join("")}
+            </select>
+            <button class="btn btn-primary btn-xs" data-recent-move="${escapeHtml(msgId)}" type="button" ${state.recentMoved[msgId] === "busy" ? "disabled" : ""}>
+              ${state.recentMoved[msgId] === "busy" ? "Moving…" : state.recentMoved[msgId] === "done" ? "Moved ✓" : "Move in Gmail"}
+            </button>
+          </div>
+          <div class="results-action-group" data-recent-rule-group="${escapeHtml(msgId)}">
+            ${
+              promoted
+                ? `<span class="badge badge-imp">${escapeHtml(promoted)}</span>`
+                : `
+              <button class="btn btn-rule btn-xs" data-recent-rule-sender="${escapeHtml(msgId)}" type="button" title="Always route ${escapeHtml(sender.email)} → ${escapeHtml(pickedB.name)}">Always Sender</button>
+              ${
+                !sender.isConsumerDomain
+                  ? `<button class="btn btn-rule btn-xs" data-recent-rule-domain="${escapeHtml(msgId)}" type="button" title="Always route @${escapeHtml(sender.domain)} → ${escapeHtml(pickedB.name)}">Always @${escapeHtml(sender.domain)}</button>`
+                  : ""
+              }
+            `
+            }
+          </div>
+        </div>
+      `
+          : ""
+      }
+    `;
+  }
+
   function renderDashboard() {
     const rt = state.runtime;
     const c = state.connection;
@@ -1154,58 +1261,10 @@
         </div>
         <div class="results-list">
           ${state.replayResults
-            .map((row, idx) => {
-              const decB = decisionBucket(row.decision);
-              const picked = row.pickedBucketId || decB.id;
-              const pickedB = getBucket(picked);
-              const sender = extractSenderInfo(row.email);
-              return `
-                <div class="results-row">
-                  <div class="results-top">
-                    <div class="results-meta">
-                      <div class="results-subject">${escapeHtml(sender.name || sender.email)} — ${escapeHtml(row.email.subject)}</div>
-                      <div class="results-sub">${escapeHtml(row.decision.reason)}</div>
-                    </div>
-                    <div class="results-right">
-                      <span class="badge ${badgeClass(decB)}" title="Gmail label: ${escapeHtml(decB.gmailLabel)}">${escapeHtml(decB.name)} ${Math.round((row.decision.confidence ?? 0) * 100)}%</span>
-                    </div>
-                  </div>
-                  <div class="results-actions">
-                    <div class="results-action-group">
-                      <select class="select-pill" data-replay-bucket="${idx}" aria-label="Choose destination label">
-                        ${buckets
-                          .map(
-                            (b) =>
-                              `<option value="${escapeHtml(b.id)}" ${picked === b.id ? "selected" : ""}>${escapeHtml(b.name)}</option>`,
-                          )
-                          .join("")}
-                      </select>
-                      <button class="btn btn-primary btn-xs" data-save-replay="${idx}" type="button" ${row.savedExample ? "disabled" : ""}>
-                        ${row.savedExample ? "Saved & Moved" : "Save & Move"}
-                      </button>
-                    </div>
-                    <div class="results-action-group">
-                      ${
-                        row.promotedRule
-                          ? `<span class="badge badge-imp">${escapeHtml(row.promotedRule)}</span>`
-                          : `
-                        ${
-                          sender.email
-                            ? `<button class="btn btn-rule btn-xs" data-replay-rule-sender="${idx}" type="button" title="Always route ${escapeHtml(sender.email)} → ${escapeHtml(pickedB.name)} (<1ms rule)">Always Sender</button>`
-                            : ""
-                        }
-                        ${
-                          !sender.isConsumerDomain
-                            ? `<button class="btn btn-rule btn-xs" data-replay-rule-domain="${idx}" type="button" title="Always route @${escapeHtml(sender.domain)} → ${escapeHtml(pickedB.name)} (<1ms rule)">Always @${escapeHtml(sender.domain)}</button>`
-                            : ""
-                        }
-                      `
-                      }
-                    </div>
-                  </div>
-                </div>
-              `;
-            })
+            .map(
+              (row, idx) =>
+                `<div class="results-row" data-replay-row="${idx}">${renderReplayRowInner(row, idx, buckets)}</div>`,
+            )
             .join("")}
         </div>
       `;
@@ -1221,63 +1280,10 @@
         <div class="results-list">
           ${state.recentDecisions
             .slice(0, 10)
-            .map((dec) => {
-              const b = decisionBucket(dec);
-              const msgId = dec.messageId || "";
-              const pickedId = state.recentPicks[msgId] || b.id;
-              const pickedB = getBucket(pickedId);
-              const sender = extractSenderInfo(dec.emailSummary || {});
-              const subj = dec.emailSummary?.subject || "(no subject)";
-              const promoted = state.recentPromoted[msgId];
-              return `
-                <div class="results-row">
-                  <div class="results-top">
-                    <div class="results-meta">
-                      <div class="results-subject">${escapeHtml(sender.name || sender.email || "Sender")} — ${escapeHtml(subj)}</div>
-                      <div class="results-sub">${escapeHtml(dec.reason)}</div>
-                    </div>
-                    <div class="results-right">
-                      <span class="badge ${badgeClass(b)}" title="Gmail label: ${escapeHtml(b.gmailLabel)}">${escapeHtml(b.name)} ${Math.round((dec.confidence ?? 0) * 100)}%</span>
-                    </div>
-                  </div>
-                  ${
-                    sender.email
-                      ? `
-                    <div class="results-actions">
-                      <div class="results-action-group">
-                        <select class="select-pill" data-recent-bucket="${escapeHtml(msgId)}" aria-label="Rule destination">
-                          ${buckets
-                            .map(
-                              (bk) =>
-                                `<option value="${escapeHtml(bk.id)}" ${pickedId === bk.id ? "selected" : ""}>${escapeHtml(bk.name)}</option>`,
-                            )
-                            .join("")}
-                        </select>
-                        <button class="btn btn-primary btn-xs" data-recent-move="${escapeHtml(msgId)}" type="button" ${state.recentMoved[msgId] === "busy" ? "disabled" : ""}>
-                          ${state.recentMoved[msgId] === "busy" ? "Moving…" : state.recentMoved[msgId] === "done" ? "Moved ✓" : "Move in Gmail"}
-                        </button>
-                      </div>
-                      <div class="results-action-group">
-                        ${
-                          promoted
-                            ? `<span class="badge badge-imp">${escapeHtml(promoted)}</span>`
-                            : `
-                          <button class="btn btn-rule btn-xs" data-recent-rule-sender="${escapeHtml(msgId)}" type="button" title="Always route ${escapeHtml(sender.email)} → ${escapeHtml(pickedB.name)}">Always Sender</button>
-                          ${
-                            !sender.isConsumerDomain
-                              ? `<button class="btn btn-rule btn-xs" data-recent-rule-domain="${escapeHtml(msgId)}" type="button" title="Always route @${escapeHtml(sender.domain)} → ${escapeHtml(pickedB.name)}">Always @${escapeHtml(sender.domain)}</button>`
-                              : ""
-                          }
-                        `
-                        }
-                      </div>
-                    </div>
-                  `
-                      : ""
-                  }
-                </div>
-              `;
-            })
+            .map(
+              (dec) =>
+                `<div class="results-row" data-recent-row="${escapeHtml(dec.messageId || "")}">${renderRecentRowInner(dec, buckets)}</div>`,
+            )
             .join("")}
         </div>
       `;
@@ -2564,14 +2570,35 @@
     `;
   }
 
-  function render() {
+  function renderCompanionOnly() {
+    updateNavCounts();
+    updateSyncIndicator();
+    const comp = document.getElementById("companion-panel");
+    if (comp) {
+      comp.innerHTML = renderCompanion();
+      bindCompanionEvents();
+    }
+  }
+
+  function render(opts = {}) {
     updateNavCounts();
     updateSyncIndicator();
     const grid = document.querySelector(".stage-grid");
     if (grid) grid.classList.toggle("wide", state.view === "architecture");
     const main = document.getElementById("main-content");
     const comp = document.getElementById("companion-panel");
+
+    // Preserve exact window & inner list scroll positions across DOM replacement
+    const preserveScroll = !opts.resetScroll;
+    const prevScrollX = window.scrollX || document.documentElement.scrollLeft || 0;
+    const prevScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    const prevExampleScroll = document.querySelector(".example-list")?.scrollTop ?? 0;
+
     if (main) {
+      const prevHeight = main.offsetHeight;
+      if (preserveScroll && prevHeight > 0) {
+        main.style.minHeight = `${prevHeight}px`;
+      }
       let body = "";
       if (state.view === "dashboard") body = renderDashboard();
       else if (state.view === "examples") body = renderExamples();
@@ -2579,9 +2606,352 @@
       else if (state.view === "architecture") body = renderArchitecture();
       else if (state.view === "settings") body = renderSettings();
       main.innerHTML = renderSessionBanner() + body;
+      main.style.minHeight = "";
     }
     if (comp) comp.innerHTML = renderCompanion();
     bindEvents();
+
+    if (preserveScroll) {
+      const exList = document.querySelector(".example-list");
+      if (exList && prevExampleScroll > 0) exList.scrollTop = prevExampleScroll;
+      if (prevScrollY > 0 || prevScrollX > 0) {
+        window.scrollTo(prevScrollX, prevScrollY);
+        requestAnimationFrame(() => {
+          if (Math.abs((window.scrollY || 0) - prevScrollY) > 2) {
+            window.scrollTo(prevScrollX, prevScrollY);
+          }
+        });
+      }
+    }
+  }
+
+  function patchReplayRow(idx) {
+    const row = state.replayResults[idx];
+    const rowEl = document.querySelector(`[data-replay-row="${idx}"]`);
+    if (!row || !rowEl) {
+      render();
+      return;
+    }
+    rowEl.innerHTML = renderReplayRowInner(row, idx, getBuckets());
+    bindReplayRowEvents(rowEl);
+    updateNavCounts();
+  }
+
+  function patchRecentRow(msgId) {
+    const dec = state.recentDecisions.find((d) => d.messageId === msgId);
+    const rowEl = Array.from(document.querySelectorAll("[data-recent-row]")).find(
+      (el) => el.dataset.recentRow === msgId,
+    );
+    if (!dec || !rowEl) {
+      render();
+      return;
+    }
+    rowEl.innerHTML = renderRecentRowInner(dec, getBuckets());
+    bindRecentRowEvents(rowEl);
+    updateNavCounts();
+  }
+
+  function bindCompanionEvents() {
+    document.getElementById("comp-connect-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      connectBackendFromForm(
+        document.getElementById("comp-conn-url")?.value,
+        document.getElementById("comp-conn-token")?.value,
+      );
+    });
+    document.getElementById("btn-retry-net")?.addEventListener("click", async () => {
+      state.actionError = "";
+      if (window.claude && typeof window.claude.use === "function") {
+        state.net = await window.claude.use("net").catch(() => null);
+      }
+      if (state.net) {
+        showToast("Connected to Cloud Run");
+        hydrateFromLiveCloud();
+      } else {
+        showToast("Still waiting for Clax net permission");
+      }
+      render();
+    });
+    document.getElementById("btn-copy-cid")?.addEventListener("click", () =>
+      copyText(state.connection.dwdClientId, "Client ID"),
+    );
+    document.getElementById("btn-copy-scopes")?.addEventListener("click", () =>
+      copyText(state.connection.dwdScopes, "OAuth Scopes"),
+    );
+    document.getElementById("btn-comp-verify")?.addEventListener("click", () => runVerifyActivateGmail());
+    document.getElementById("btn-comp-replay")?.addEventListener("click", () => runLiveReplay(20));
+    document.getElementById("btn-comp-eval")?.addEventListener("click", () => runLiveEval());
+    document.getElementById("btn-comp-sync")?.addEventListener("click", () => runSyncToCloud());
+    document.getElementById("btn-comp-feedback")?.addEventListener("click", () => setView("examples"));
+
+    document.getElementById("quick-rule-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = document.getElementById("quick-rule-input");
+      const text = (inp?.value || "").trim();
+      if (!text) return;
+      const buckets = getBuckets();
+      const lower = text.toLowerCase();
+
+      let target = buckets.find((b) => b.id === "spam") || buckets[buckets.length - 1];
+      let cleaned = text;
+
+      const colonMatch = text.match(/^([a-z0-9_-]+):\s*(.+)$/i);
+      if (colonMatch) {
+        const key = colonMatch[1].toLowerCase();
+        const found = buckets.find(
+          (b) => b.id === key || b.name.toLowerCase().startsWith(key),
+        );
+        if (found) {
+          target = found;
+          cleaned = colonMatch[2].trim();
+        }
+      } else if (/^(keep|primary|inbox|important)\s+/i.test(lower)) {
+        target = getBucket("primary");
+        cleaned = text.replace(/^(keep|primary|inbox|important)\s+/i, "").trim();
+      } else if (/^(secondary|review|digest|later|read|reading|newsletter)\s+/i.test(lower)) {
+        target = getBucket("secondary");
+        cleaned = text.replace(/^(secondary|review|digest|later|read|reading|newsletter)\s+/i, "").trim();
+      } else if (/^(hide|spam|block|filter)\s+/i.test(lower)) {
+        target = getBucket("spam");
+        cleaned = text.replace(/^(hide|spam|block|filter)\s+/i, "").trim();
+      }
+
+      target.criteria = target.criteria || [];
+      target.criteria.push(cleaned);
+      persistPolicy(false);
+      showToast(`Added to ${target.name} & synced`);
+      if (inp) inp.value = "";
+      render();
+    });
+  }
+
+  function bindReplayRowEvents(root) {
+    root.querySelectorAll("[data-replay-bucket]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const idx = Number(sel.dataset.replayBucket);
+        const row = state.replayResults[idx];
+        if (!row) return;
+        const hadPromoted = Boolean(row.promotedRule);
+        row.pickedBucketId = sel.value;
+        row.savedExample = false;
+        row.promotedRule = "";
+        if (hadPromoted) {
+          patchReplayRow(idx);
+          return;
+        }
+        const pickedB = getBucket(sel.value);
+        const sender = extractSenderInfo(row.email);
+        const saveBtn = root.querySelector(`[data-save-replay="${idx}"]`);
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = "Save & Move";
+        }
+        const senderBtn = root.querySelector(`[data-replay-rule-sender="${idx}"]`);
+        if (senderBtn) {
+          senderBtn.title = `Always route ${sender.email} → ${pickedB.name} (<1ms rule)`;
+        }
+        const domBtn = root.querySelector(`[data-replay-rule-domain="${idx}"]`);
+        if (domBtn) {
+          domBtn.title = `Always route @${sender.domain} → ${pickedB.name} (<1ms rule)`;
+        }
+      });
+    });
+
+    root.querySelectorAll("[data-save-replay]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const idx = Number(btn.dataset.saveReplay);
+        const row = state.replayResults[idx];
+        if (!row) return;
+        const targetBucket = getBucket(row.pickedBucketId || decisionBucket(row.decision).id);
+        btn.disabled = true;
+        btn.textContent = "Saving…";
+        const ex = {
+          id: `live-${row.email.id || Date.now().toString(36)}`,
+          description: `Labeled as ${targetBucket.name}: ${row.email.subject.slice(0, 60)}`,
+          expectedVerdict: targetBucket.keepInInbox ? "important" : "filtered",
+          expectedBucketId: targetBucket.id,
+          tags: ["dry_run_label", `bucket:${targetBucket.id}`],
+          email: {
+            fromRaw: row.email.fromRaw,
+            subject: row.email.subject,
+            bodyText: row.email.bodyText,
+            headers: row.email.headers,
+            hasCalendarInvite: row.email.hasCalendarInvite,
+            userParticipatedInThread: row.email.userParticipatedInThread,
+          },
+        };
+        const existingIdx = state.examples.findIndex((e) => e.id === ex.id);
+        if (existingIdx >= 0) state.examples[existingIdx] = ex;
+        else state.examples.unshift(ex);
+        row.savedExample = true;
+        persistExample(ex);
+
+        const moveRes = await relabelInGmail(row.email.id, targetBucket.id);
+        if (moveRes.ok) {
+          row.decision.bucketId = targetBucket.id;
+          row.decision.bucketName = targetBucket.name;
+          row.decision.targetGmailLabel = targetBucket.gmailLabel;
+          row.decision.finalVerdict = targetBucket.keepInInbox ? "important" : "filtered";
+          row.decision.confidence = 1;
+          showToast(`Moved in Gmail → ${targetBucket.gmailLabel} & saved example`);
+        } else if (moveRes.error) {
+          showToast(`Saved example · Gmail move failed: ${moveRes.error}`);
+        } else {
+          showToast(`Saved example → ${targetBucket.name}`);
+        }
+        patchReplayRow(idx);
+      });
+    });
+
+    root.querySelectorAll("[data-replay-rule-sender]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const idx = Number(btn.dataset.replayRuleSender);
+        const row = state.replayResults[idx];
+        if (!row) return;
+        const sender = extractSenderInfo(row.email);
+        const targetId = row.pickedBucketId || decisionBucket(row.decision).id;
+        const res = promoteRuleToBucket("sender", sender.email, targetId);
+        if (res) {
+          const moveRes = await relabelInGmail(row.email.id, targetId);
+          if (moveRes.ok) {
+            row.decision.bucketId = res.bucket.id;
+            row.decision.bucketName = res.bucket.name;
+            row.decision.targetGmailLabel = res.bucket.gmailLabel;
+            row.decision.finalVerdict = res.bucket.keepInInbox ? "important" : "filtered";
+            row.decision.confidence = 1;
+            row.promotedRule = `Pinned & moved → ${res.bucket.name}`;
+            showToast(`Pinned ${res.label} & moved in Gmail → ${res.bucket.gmailLabel}`);
+          } else {
+            row.promotedRule = `Pinned ${res.label} → ${res.bucket.name}`;
+          }
+          patchReplayRow(idx);
+        }
+      });
+    });
+
+    root.querySelectorAll("[data-replay-rule-domain]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const idx = Number(btn.dataset.replayRuleDomain);
+        const row = state.replayResults[idx];
+        if (!row) return;
+        const sender = extractSenderInfo(row.email);
+        const targetId = row.pickedBucketId || decisionBucket(row.decision).id;
+        const res = promoteRuleToBucket("domain", sender.domain, targetId);
+        if (res) {
+          const moveRes = await relabelInGmail(row.email.id, targetId);
+          if (moveRes.ok) {
+            row.decision.bucketId = res.bucket.id;
+            row.decision.bucketName = res.bucket.name;
+            row.decision.targetGmailLabel = res.bucket.gmailLabel;
+            row.decision.finalVerdict = res.bucket.keepInInbox ? "important" : "filtered";
+            row.decision.confidence = 1;
+            row.promotedRule = `Pinned & moved → ${res.bucket.name}`;
+            showToast(`Pinned ${res.label} & moved in Gmail → ${res.bucket.gmailLabel}`);
+          } else {
+            row.promotedRule = `Pinned ${res.label} → ${res.bucket.name}`;
+          }
+          patchReplayRow(idx);
+        }
+      });
+    });
+  }
+
+  function bindRecentRowEvents(root) {
+    root.querySelectorAll("[data-recent-bucket]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const msgId = sel.dataset.recentBucket;
+        const hadPromoted = Boolean(state.recentPromoted[msgId]);
+        state.recentPicks[msgId] = sel.value;
+        delete state.recentPromoted[msgId];
+        delete state.recentMoved[msgId];
+        if (hadPromoted) {
+          patchRecentRow(msgId);
+          return;
+        }
+        const dec = state.recentDecisions.find((d) => d.messageId === msgId);
+        const pickedB = getBucket(sel.value);
+        const sender = extractSenderInfo(dec?.emailSummary || {});
+        const moveBtn = root.querySelector("[data-recent-move]");
+        if (moveBtn) {
+          moveBtn.disabled = false;
+          moveBtn.textContent = "Move in Gmail";
+        }
+        const senderBtn = root.querySelector("[data-recent-rule-sender]");
+        if (senderBtn) {
+          senderBtn.title = `Always route ${sender.email} → ${pickedB.name}`;
+        }
+        const domBtn = root.querySelector("[data-recent-rule-domain]");
+        if (domBtn) {
+          domBtn.title = `Always route @${sender.domain} → ${pickedB.name}`;
+        }
+      });
+    });
+
+    root.querySelectorAll("[data-recent-move]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const msgId = btn.dataset.recentMove;
+        const dec = state.recentDecisions.find((d) => d.messageId === msgId);
+        if (!dec) return;
+        const targetId = state.recentPicks[msgId] || decisionBucket(dec).id;
+        const targetB = getBucket(targetId);
+        state.recentMoved[msgId] = "busy";
+        btn.disabled = true;
+        btn.textContent = "Moving…";
+        const moveRes = await relabelInGmail(msgId, targetId);
+        if (moveRes.ok) {
+          state.recentMoved[msgId] = "done";
+          showToast(`Moved in Gmail → ${targetB.gmailLabel}`);
+        } else {
+          delete state.recentMoved[msgId];
+          showToast(`Gmail move failed: ${moveRes.error || "error"}`);
+        }
+        patchRecentRow(msgId);
+      });
+    });
+
+    root.querySelectorAll("[data-recent-rule-sender]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const msgId = btn.dataset.recentRuleSender;
+        const dec = state.recentDecisions.find((d) => d.messageId === msgId);
+        if (!dec) return;
+        const sender = extractSenderInfo(dec.emailSummary || {});
+        const targetId = state.recentPicks[msgId] || decisionBucket(dec).id;
+        const res = promoteRuleToBucket("sender", sender.email, targetId);
+        if (res) {
+          const moveRes = await relabelInGmail(msgId, targetId);
+          state.recentPromoted[msgId] = moveRes.ok
+            ? `Pinned & moved → ${res.bucket.name}`
+            : `Pinned ${res.label} → ${res.bucket.name}`;
+          if (moveRes.ok) {
+            state.recentMoved[msgId] = "done";
+            showToast(`Pinned ${res.label} & moved in Gmail → ${res.bucket.gmailLabel}`);
+          }
+          patchRecentRow(msgId);
+        }
+      });
+    });
+
+    root.querySelectorAll("[data-recent-rule-domain]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const msgId = btn.dataset.recentRuleDomain;
+        const dec = state.recentDecisions.find((d) => d.messageId === msgId);
+        if (!dec) return;
+        const sender = extractSenderInfo(dec.emailSummary || {});
+        const targetId = state.recentPicks[msgId] || decisionBucket(dec).id;
+        const res = promoteRuleToBucket("domain", sender.domain, targetId);
+        if (res) {
+          const moveRes = await relabelInGmail(msgId, targetId);
+          state.recentPromoted[msgId] = moveRes.ok
+            ? `Pinned & moved → ${res.bucket.name}`
+            : `Pinned ${res.label} → ${res.bucket.name}`;
+          if (moveRes.ok) {
+            state.recentMoved[msgId] = "done";
+            showToast(`Pinned ${res.label} & moved in Gmail → ${res.bucket.gmailLabel}`);
+          }
+          patchRecentRow(msgId);
+        }
+      });
+    });
   }
 
   // =========================================================================
@@ -2625,14 +2995,7 @@
     document.getElementById("btn-empty-arch")?.addEventListener("click", () => setView("architecture"));
     document.getElementById("btn-open-examples")?.addEventListener("click", () => setView("examples"));
 
-    // First-run / Settings backend connection forms
-    document.getElementById("comp-connect-form")?.addEventListener("submit", (e) => {
-      e.preventDefault();
-      connectBackendFromForm(
-        document.getElementById("comp-conn-url")?.value,
-        document.getElementById("comp-conn-token")?.value,
-      );
-    });
+    // Settings backend connection forms
     document.getElementById("settings-connect-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
       connectBackendFromForm(
@@ -2652,33 +3015,8 @@
     });
     document.getElementById("btn-disconnect-backend")?.addEventListener("click", () => disconnectBackend());
 
-    // Companion DWD & Retry
-    document.getElementById("btn-retry-net")?.addEventListener("click", async () => {
-      state.actionError = "";
-      if (window.claude && typeof window.claude.use === "function") {
-        state.net = await window.claude.use("net").catch(() => null);
-      }
-      if (state.net) {
-        showToast("Connected to Cloud Run");
-        hydrateFromLiveCloud();
-      } else {
-        showToast("Still waiting for Clax net permission");
-      }
-      render();
-    });
-    document.getElementById("btn-copy-cid")?.addEventListener("click", () =>
-      copyText(state.connection.dwdClientId, "Client ID"),
-    );
-    document.getElementById("btn-copy-scopes")?.addEventListener("click", () =>
-      copyText(state.connection.dwdScopes, "OAuth Scopes"),
-    );
-    document.getElementById("btn-comp-verify")?.addEventListener("click", () => runVerifyActivateGmail());
-
-    // Companion play pills
-    document.getElementById("btn-comp-replay")?.addEventListener("click", () => runLiveReplay(20));
-    document.getElementById("btn-comp-eval")?.addEventListener("click", () => runLiveEval());
-    document.getElementById("btn-comp-sync")?.addEventListener("click", () => runSyncToCloud());
-    document.getElementById("btn-comp-feedback")?.addEventListener("click", () => setView("examples"));
+    // Companion panel events
+    bindCompanionEvents();
 
     // Closed-loop Gmail / Superhuman Feedback Queue events
     document.getElementById("btn-sync-feedback")?.addEventListener("click", () => refreshFeedbackQueue(false));
@@ -2686,8 +3024,23 @@
 
     document.querySelectorAll("[data-fb-bucket]").forEach((sel) => {
       sel.addEventListener("change", () => {
-        state.feedbackPicks[sel.dataset.fbBucket] = sel.value;
-        render();
+        const fbId = sel.dataset.fbBucket;
+        state.feedbackPicks[fbId] = sel.value;
+        const card = sel.closest(".feedback-card");
+        const pickedB = getBucket(sel.value);
+        const fb = state.feedbackQueue.find((item) => item.id === fbId);
+        const sender = extractSenderInfo(fb?.email);
+        if (card) {
+          const sBtn = card.querySelector("[data-fb-rule-sender]");
+          if (sBtn) {
+            sBtn.textContent = `Always Sender → ${pickedB.name}`;
+            sBtn.title = `Always route ${sender.email} to ${pickedB.name} in <1ms`;
+          }
+          const dBtn = card.querySelector("[data-fb-rule-domain]");
+          if (dBtn) {
+            dBtn.title = `Always route @${sender.domain} to ${pickedB.name} in <1ms`;
+          }
+        }
       });
     });
 
@@ -2742,48 +3095,7 @@
       });
     });
 
-    // Bottom quick-rule pill input (supports multi-label prefixes!)
-    document.getElementById("quick-rule-form")?.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const inp = document.getElementById("quick-rule-input");
-      const text = (inp?.value || "").trim();
-      if (!text) return;
-      const buckets = getBuckets();
-      const lower = text.toLowerCase();
-
-      let target = buckets.find((b) => b.id === "spam") || buckets[buckets.length - 1];
-      let cleaned = text;
-
-      const colonMatch = text.match(/^([a-z0-9_-]+):\s*(.+)$/i);
-      if (colonMatch) {
-        const key = colonMatch[1].toLowerCase();
-        const found = buckets.find(
-          (b) => b.id === key || b.name.toLowerCase().startsWith(key),
-        );
-        if (found) {
-          target = found;
-          cleaned = colonMatch[2].trim();
-        }
-      } else if (/^(keep|primary|inbox|important)\s+/i.test(lower)) {
-        target = getBucket("primary");
-        cleaned = text.replace(/^(keep|primary|inbox|important)\s+/i, "").trim();
-      } else if (/^(secondary|review|digest|later|read|reading|newsletter)\s+/i.test(lower)) {
-        target = getBucket("secondary");
-        cleaned = text.replace(/^(secondary|review|digest|later|read|reading|newsletter)\s+/i, "").trim();
-      } else if (/^(hide|spam|block|filter)\s+/i.test(lower)) {
-        target = getBucket("spam");
-        cleaned = text.replace(/^(hide|spam|block|filter)\s+/i, "").trim();
-      }
-
-      target.criteria = target.criteria || [];
-      target.criteria.push(cleaned);
-      persistPolicy(false);
-      showToast(`Added to ${target.name} & synced`);
-      if (inp) inp.value = "";
-      render();
-    });
-
-    // Dashboard curated strip & live Dry-Run bucket pickers
+    // Dashboard curated strip & live Dry-Run / Recent row bindings
     document.querySelectorAll("[data-dash-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.dashFilter = btn.dataset.dashFilter;
@@ -2803,189 +3115,8 @@
       render();
     });
 
-    document.querySelectorAll("[data-replay-bucket]").forEach((sel) => {
-      sel.addEventListener("change", () => {
-        const idx = Number(sel.dataset.replayBucket);
-        if (state.replayResults[idx]) {
-          state.replayResults[idx].pickedBucketId = sel.value;
-          state.replayResults[idx].savedExample = false;
-          state.replayResults[idx].promotedRule = "";
-          render();
-        }
-      });
-    });
-
-    document.querySelectorAll("[data-save-replay]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const idx = Number(btn.dataset.saveReplay);
-        const row = state.replayResults[idx];
-        if (!row) return;
-        const targetBucket = getBucket(row.pickedBucketId || decisionBucket(row.decision).id);
-        const ex = {
-          id: `live-${row.email.id || Date.now().toString(36)}`,
-          description: `Labeled as ${targetBucket.name}: ${row.email.subject.slice(0, 60)}`,
-          expectedVerdict: targetBucket.keepInInbox ? "important" : "filtered",
-          expectedBucketId: targetBucket.id,
-          tags: ["dry_run_label", `bucket:${targetBucket.id}`],
-          email: {
-            fromRaw: row.email.fromRaw,
-            subject: row.email.subject,
-            bodyText: row.email.bodyText,
-            headers: row.email.headers,
-            hasCalendarInvite: row.email.hasCalendarInvite,
-            userParticipatedInThread: row.email.userParticipatedInThread,
-          },
-        };
-        const existingIdx = state.examples.findIndex((e) => e.id === ex.id);
-        if (existingIdx >= 0) state.examples[existingIdx] = ex;
-        else state.examples.unshift(ex);
-        row.savedExample = true;
-        persistExample(ex);
-
-        const moveRes = await relabelInGmail(row.email.id, targetBucket.id);
-        if (moveRes.ok) {
-          row.decision.bucketId = targetBucket.id;
-          row.decision.bucketName = targetBucket.name;
-          row.decision.targetGmailLabel = targetBucket.gmailLabel;
-          row.decision.finalVerdict = targetBucket.keepInInbox ? "important" : "filtered";
-          row.decision.confidence = 1;
-          showToast(`Moved in Gmail → ${targetBucket.gmailLabel} & saved example`);
-        } else if (moveRes.error) {
-          showToast(`Saved example · Gmail move failed: ${moveRes.error}`);
-        } else {
-          showToast(`Saved example → ${targetBucket.name}`);
-        }
-        render();
-      });
-    });
-
-    document.querySelectorAll("[data-replay-rule-sender]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const idx = Number(btn.dataset.replayRuleSender);
-        const row = state.replayResults[idx];
-        if (!row) return;
-        const sender = extractSenderInfo(row.email);
-        const targetId = row.pickedBucketId || decisionBucket(row.decision).id;
-        const res = promoteRuleToBucket("sender", sender.email, targetId);
-        if (res) {
-          const moveRes = await relabelInGmail(row.email.id, targetId);
-          if (moveRes.ok) {
-            row.decision.bucketId = res.bucket.id;
-            row.decision.bucketName = res.bucket.name;
-            row.decision.targetGmailLabel = res.bucket.gmailLabel;
-            row.decision.finalVerdict = res.bucket.keepInInbox ? "important" : "filtered";
-            row.decision.confidence = 1;
-            row.promotedRule = `Pinned & moved → ${res.bucket.name}`;
-            showToast(`Pinned ${res.label} & moved in Gmail → ${res.bucket.gmailLabel}`);
-          } else {
-            row.promotedRule = `Pinned ${res.label} → ${res.bucket.name}`;
-          }
-          render();
-        }
-      });
-    });
-
-    document.querySelectorAll("[data-replay-rule-domain]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const idx = Number(btn.dataset.replayRuleDomain);
-        const row = state.replayResults[idx];
-        if (!row) return;
-        const sender = extractSenderInfo(row.email);
-        const targetId = row.pickedBucketId || decisionBucket(row.decision).id;
-        const res = promoteRuleToBucket("domain", sender.domain, targetId);
-        if (res) {
-          const moveRes = await relabelInGmail(row.email.id, targetId);
-          if (moveRes.ok) {
-            row.decision.bucketId = res.bucket.id;
-            row.decision.bucketName = res.bucket.name;
-            row.decision.targetGmailLabel = res.bucket.gmailLabel;
-            row.decision.finalVerdict = res.bucket.keepInInbox ? "important" : "filtered";
-            row.decision.confidence = 1;
-            row.promotedRule = `Pinned & moved → ${res.bucket.name}`;
-            showToast(`Pinned ${res.label} & moved in Gmail → ${res.bucket.gmailLabel}`);
-          } else {
-            row.promotedRule = `Pinned ${res.label} → ${res.bucket.name}`;
-          }
-          render();
-        }
-      });
-    });
-
-    // 1-Click Gmail relabeling & rule promotion from Recent Live Triage feed
-    document.querySelectorAll("[data-recent-bucket]").forEach((sel) => {
-      sel.addEventListener("change", () => {
-        const msgId = sel.dataset.recentBucket;
-        state.recentPicks[msgId] = sel.value;
-        delete state.recentPromoted[msgId];
-        delete state.recentMoved[msgId];
-        render();
-      });
-    });
-
-    document.querySelectorAll("[data-recent-move]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const msgId = btn.dataset.recentMove;
-        const dec = state.recentDecisions.find((d) => d.messageId === msgId);
-        if (!dec) return;
-        const targetId = state.recentPicks[msgId] || decisionBucket(dec).id;
-        const targetB = getBucket(targetId);
-        state.recentMoved[msgId] = "busy";
-        render();
-        const moveRes = await relabelInGmail(msgId, targetId);
-        if (moveRes.ok) {
-          state.recentMoved[msgId] = "done";
-          showToast(`Moved in Gmail → ${targetB.gmailLabel}`);
-        } else {
-          delete state.recentMoved[msgId];
-          showToast(`Gmail move failed: ${moveRes.error || "error"}`);
-        }
-        render();
-      });
-    });
-
-    document.querySelectorAll("[data-recent-rule-sender]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const msgId = btn.dataset.recentRuleSender;
-        const dec = state.recentDecisions.find((d) => d.messageId === msgId);
-        if (!dec) return;
-        const sender = extractSenderInfo(dec.emailSummary || {});
-        const targetId = state.recentPicks[msgId] || decisionBucket(dec).id;
-        const res = promoteRuleToBucket("sender", sender.email, targetId);
-        if (res) {
-          const moveRes = await relabelInGmail(msgId, targetId);
-          state.recentPromoted[msgId] = moveRes.ok
-            ? `Pinned & moved → ${res.bucket.name}`
-            : `Pinned ${res.label} → ${res.bucket.name}`;
-          if (moveRes.ok) {
-            state.recentMoved[msgId] = "done";
-            showToast(`Pinned ${res.label} & moved in Gmail → ${res.bucket.gmailLabel}`);
-          }
-          render();
-        }
-      });
-    });
-
-    document.querySelectorAll("[data-recent-rule-domain]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const msgId = btn.dataset.recentRuleDomain;
-        const dec = state.recentDecisions.find((d) => d.messageId === msgId);
-        if (!dec) return;
-        const sender = extractSenderInfo(dec.emailSummary || {});
-        const targetId = state.recentPicks[msgId] || decisionBucket(dec).id;
-        const res = promoteRuleToBucket("domain", sender.domain, targetId);
-        if (res) {
-          const moveRes = await relabelInGmail(msgId, targetId);
-          state.recentPromoted[msgId] = moveRes.ok
-            ? `Pinned & moved → ${res.bucket.name}`
-            : `Pinned ${res.label} → ${res.bucket.name}`;
-          if (moveRes.ok) {
-            state.recentMoved[msgId] = "done";
-            showToast(`Pinned ${res.label} & moved in Gmail → ${res.bucket.gmailLabel}`);
-          }
-          render();
-        }
-      });
-    });
+    bindReplayRowEvents(document);
+    bindRecentRowEvents(document);
 
     // Examples view
     document.querySelectorAll("[data-paste-mode]").forEach((btn) => {
@@ -3451,8 +3582,21 @@
             const incoming = { ...state.policy, ...deepClone(snap.data()) };
             ensureBucketsOnPolicy(incoming);
             if (JSON.stringify(incoming) !== JSON.stringify(state.policy)) {
+              const bucketSig = (p) =>
+                JSON.stringify(
+                  (p.buckets || []).map((b) => [b.id, b.name, b.gmailLabel, b.color, b.keepInInbox]),
+                );
+              const bucketsChanged = bucketSig(incoming) !== bucketSig(state.policy);
               state.policy = incoming;
-              render();
+              if (
+                state.view === "dashboard" &&
+                (state.replayResults.length > 0 || state.recentDecisions.length > 0) &&
+                !bucketsChanged
+              ) {
+                renderCompanionOnly();
+              } else {
+                render();
+              }
             }
           }
         },
@@ -3462,6 +3606,11 @@
       db.doc("live/replay").onSnapshot(
         (snap) => {
           if (snap.exists && snap.data() && Array.isArray(snap.data().results)) {
+            const incomingIds = snap.data().results.map((r) => r.email?.id).join(",");
+            const currentIds = state.replayResults.map((r) => r.email?.id).join(",");
+            if (state.replayResults.length > 0 && incomingIds === currentIds) {
+              return;
+            }
             state.replayResults = deepClone(snap.data().results).map((r) => ({
               email: r.email,
               decision: r.decision,
@@ -3494,7 +3643,14 @@
             .sort((a, b) => a.id.localeCompare(b.id));
           if (JSON.stringify(incoming) !== JSON.stringify(state.examples)) {
             state.examples = incoming;
-            render();
+            if (
+              state.view === "dashboard" &&
+              (state.replayResults.length > 0 || state.recentDecisions.length > 0)
+            ) {
+              renderCompanionOnly();
+            } else {
+              render();
+            }
           }
         },
         (err) => console.warn("examples snapshot:", err),
